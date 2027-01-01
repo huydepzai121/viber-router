@@ -18,7 +18,7 @@ use crate::models::{CountTokensServer, GroupConfig, GroupServerDetail, UserEndpo
 use crate::rate_limiter;
 use crate::routes::AppState;
 use crate::routes::key_parser::parse_api_key;
-use crate::sse_usage_parser::SseUsageParser;
+use crate::sse_usage_parser::{SseUsageParser, cache_creation_1h_tokens};
 use crate::telegram_notifier;
 use crate::translate::{self, ClientProtocol, TranslationContext};
 use crate::ttft_buffer::TtftLogEntry;
@@ -304,6 +304,7 @@ struct UsageTokens {
     input_tokens: i32,
     output_tokens: i32,
     cache_creation_tokens: Option<i32>,
+    cache_creation_1h_tokens: Option<i32>,
     cache_read_tokens: Option<i32>,
 }
 
@@ -324,6 +325,7 @@ fn extract_usage_tokens(body: &[u8]) -> Option<UsageTokens> {
         input_tokens: field("input_tokens")?,
         output_tokens: field("output_tokens")?,
         cache_creation_tokens: field("cache_creation_input_tokens"),
+        cache_creation_1h_tokens: cache_creation_1h_tokens(usage),
         cache_read_tokens: field("cache_read_input_tokens"),
     })
 }
@@ -1265,6 +1267,7 @@ async fn build_user_endpoint_success_response(
                     usage.input_tokens,
                     usage.output_tokens,
                     usage.cache_creation_tokens,
+                    usage.cache_creation_1h_tokens,
                     usage.cache_read_tokens,
                     false,
                 )
@@ -1279,6 +1282,7 @@ async fn build_user_endpoint_success_response(
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
             cache_creation_tokens: usage.cache_creation_tokens,
+            cache_creation_1h_tokens: usage.cache_creation_1h_tokens,
             cache_read_tokens: usage.cache_read_tokens,
             is_dynamic_key: false,
             key_hash: None,
@@ -2252,6 +2256,7 @@ async fn proxy_handler_inner(
                                 .get("cache_creation_input_tokens")
                                 .and_then(|v| v.as_i64())
                                 .map(|v| v as i32);
+                            let cc_1h = cache_creation_1h_tokens(usage);
                             let cr = usage
                                 .get("cache_read_input_tokens")
                                 .and_then(|v| v.as_i64())
@@ -2261,7 +2266,8 @@ async fn proxy_handler_inner(
                                     let pricing_cache = state.pricing_cache.read().await;
                                     pricing_cache.get(model_name).map(|pricing| {
                                         crate::subscription::calculate_cost(
-                                            pricing, 1.0, 1.0, 1.0, 1.0, inp, out, cc, cr, false,
+                                            pricing, 1.0, 1.0, 1.0, 1.0, inp, out, cc, cc_1h, cr,
+                                            false,
                                         )
                                     })
                                 } else {
@@ -2274,6 +2280,7 @@ async fn proxy_handler_inner(
                                     input_tokens: inp,
                                     output_tokens: out,
                                     cache_creation_tokens: cc,
+                                    cache_creation_1h_tokens: cc_1h,
                                     cache_read_tokens: cr,
                                     is_dynamic_key: false,
                                     key_hash: None,
@@ -4012,6 +4019,7 @@ where
                     let input_tokens = usage.input_tokens;
                     let output_tokens = usage.output_tokens;
                     let cache_creation_tokens = usage.cache_creation_tokens;
+                    let cache_creation_1h = usage.cache_creation_1h_tokens;
                     let cache_read_tokens = usage.cache_read_tokens;
 
                     // Spawn async task for cost calculation and usage tracking
@@ -4039,6 +4047,7 @@ where
                                                 input_tokens,
                                                 output_tokens,
                                                 cache_creation_tokens,
+                                                cache_creation_1h,
                                                 cache_read_tokens,
                                                 normalize_cache_read,
                                             );
@@ -4067,6 +4076,7 @@ where
                                                     input_tokens,
                                                     output_tokens,
                                                     cache_creation_tokens,
+                                                    cache_creation_1h,
                                                     cache_read_tokens,
                                                     normalize_cache_read,
                                                 );
@@ -4123,6 +4133,7 @@ where
                                         input_tokens,
                                         output_tokens,
                                         cache_creation_tokens,
+                                        cache_creation_1h,
                                         cache_read_tokens,
                                         normalize_cache_read,
                                     );
@@ -4143,6 +4154,7 @@ where
                             input_tokens,
                             output_tokens,
                             cache_creation_tokens,
+                            cache_creation_1h_tokens: cache_creation_1h,
                             cache_read_tokens,
                             is_dynamic_key,
                             key_hash,
@@ -4277,6 +4289,7 @@ async fn record_non_stream_usage(
         input_tokens: inp,
         output_tokens: out,
         cache_creation_tokens: cache_creation,
+        cache_creation_1h_tokens: cache_creation_1h,
         cache_read_tokens: cache_read,
     } = usage;
 
@@ -4309,6 +4322,7 @@ async fn record_non_stream_usage(
             inp,
             out,
             cache_creation,
+            cache_creation_1h,
             cache_read,
             server.normalize_cache_read,
         )
@@ -4373,6 +4387,7 @@ async fn record_non_stream_usage(
         input_tokens: inp,
         output_tokens: out,
         cache_creation_tokens: cache_creation,
+        cache_creation_1h_tokens: cache_creation_1h,
         cache_read_tokens: cache_read,
         is_dynamic_key: is_dk,
         key_hash,

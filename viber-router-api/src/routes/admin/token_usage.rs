@@ -128,7 +128,7 @@ async fn get_token_usage(
              CASE WHEN m.id IS NOT NULL AND (m.input_1m_usd IS NOT NULL OR m.output_1m_usd IS NOT NULL OR m.cache_write_1m_usd IS NOT NULL OR m.cache_read_1m_usd IS NOT NULL) THEN \
                (COALESCE(SUM(t.input_tokens::float8 * COALESCE(p.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
                 COALESCE(SUM(t.output_tokens::float8 * COALESCE(p.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(p.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
+                COALESCE(SUM(((t.cache_creation_tokens - p.cache_write_1h_tokens)::float8 * COALESCE(p.cache_write_1m_usd, 0) + p.cache_write_1h_tokens::float8 * COALESCE(p.cache_write_1h_1m_usd, 0)) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
                 COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(p.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
              ELSE NULL END as cost_usd \
              FROM token_usage_logs t \
@@ -190,7 +190,7 @@ async fn get_token_usage(
              CASE WHEN m.id IS NOT NULL AND (m.input_1m_usd IS NOT NULL OR m.output_1m_usd IS NOT NULL OR m.cache_write_1m_usd IS NOT NULL OR m.cache_read_1m_usd IS NOT NULL) THEN \
                (COALESCE(SUM(t.input_tokens::float8 * COALESCE(p.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
                 COALESCE(SUM(t.output_tokens::float8 * COALESCE(p.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(p.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
+                COALESCE(SUM(((t.cache_creation_tokens - p.cache_write_1h_tokens)::float8 * COALESCE(p.cache_write_1m_usd, 0) + p.cache_write_1h_tokens::float8 * COALESCE(p.cache_write_1h_1m_usd, 0)) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
                 COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(p.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
              ELSE NULL END as cost_usd \
              FROM token_usage_logs t \
@@ -247,7 +247,10 @@ const EFFECTIVE_PRICE_JOIN: &str = "LEFT JOIN LATERAL (SELECT \
      CASE WHEN c.is_long THEN COALESCE(m.long_context_input_1m_usd, m.input_1m_usd) ELSE m.input_1m_usd END AS input_1m_usd, \
      CASE WHEN c.is_long THEN COALESCE(m.long_context_output_1m_usd, m.output_1m_usd) ELSE m.output_1m_usd END AS output_1m_usd, \
      CASE WHEN c.is_long THEN COALESCE(m.long_context_cache_write_1m_usd, m.cache_write_1m_usd) ELSE m.cache_write_1m_usd END AS cache_write_1m_usd, \
-     CASE WHEN c.is_long THEN COALESCE(m.long_context_cache_read_1m_usd, m.cache_read_1m_usd) ELSE m.cache_read_1m_usd END AS cache_read_1m_usd \
+     CASE WHEN c.is_long THEN COALESCE(m.long_context_cache_read_1m_usd, m.cache_read_1m_usd) ELSE m.cache_read_1m_usd END AS cache_read_1m_usd, \
+     CASE WHEN c.is_long THEN COALESCE(m.long_context_cache_write_1h_1m_usd, m.long_context_cache_write_1m_usd, m.cache_write_1h_1m_usd, m.cache_write_1m_usd) \
+       ELSE COALESCE(m.cache_write_1h_1m_usd, m.cache_write_1m_usd) END AS cache_write_1h_1m_usd, \
+     LEAST(GREATEST(COALESCE(t.cache_creation_1h_tokens, 0), 0), GREATEST(t.cache_creation_tokens, 0)) AS cache_write_1h_tokens \
      FROM (SELECT t.input_tokens::bigint + COALESCE(t.cache_creation_tokens, 0) + COALESCE(t.cache_read_tokens, 0) \
            > m.long_context_threshold_tokens AS is_long) c) p ON TRUE";
 
@@ -279,7 +282,7 @@ async fn get_token_usage_by_key(
              CASE WHEN bool_or(m.id IS NOT NULL AND (m.input_1m_usd IS NOT NULL OR m.output_1m_usd IS NOT NULL OR m.cache_write_1m_usd IS NOT NULL OR m.cache_read_1m_usd IS NOT NULL)) THEN \
                (COALESCE(SUM(t.input_tokens::float8 * COALESCE(p.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
                 COALESCE(SUM(t.output_tokens::float8 * COALESCE(p.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(p.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
+                COALESCE(SUM(((t.cache_creation_tokens - p.cache_write_1h_tokens)::float8 * COALESCE(p.cache_write_1m_usd, 0) + p.cache_write_1h_tokens::float8 * COALESCE(p.cache_write_1h_1m_usd, 0)) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
                 COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(p.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
              ELSE NULL END as cost_usd, \
              0::bigint as peak_tpm \
@@ -326,7 +329,7 @@ async fn get_token_usage_by_key(
              CASE WHEN bool_or(m.id IS NOT NULL AND (m.input_1m_usd IS NOT NULL OR m.output_1m_usd IS NOT NULL OR m.cache_write_1m_usd IS NOT NULL OR m.cache_read_1m_usd IS NOT NULL)) THEN \
                (COALESCE(SUM(t.input_tokens::float8 * COALESCE(p.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
                 COALESCE(SUM(t.output_tokens::float8 * COALESCE(p.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(p.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
+                COALESCE(SUM(((t.cache_creation_tokens - p.cache_write_1h_tokens)::float8 * COALESCE(p.cache_write_1m_usd, 0) + p.cache_write_1h_tokens::float8 * COALESCE(p.cache_write_1h_1m_usd, 0)) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
                 COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(p.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
              ELSE NULL END as cost_usd, \
              0::bigint as peak_tpm \

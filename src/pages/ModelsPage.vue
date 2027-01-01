@@ -37,7 +37,8 @@
           <q-input v-model="form.name" label="Name" outlined dense />
           <q-input v-model.number="form.input_1m_usd" label="Input ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.input_1m_usd = null" />
           <q-input v-model.number="form.output_1m_usd" label="Output ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.output_1m_usd = null" />
-          <q-input v-model.number="form.cache_write_1m_usd" label="Cache Write ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.cache_write_1m_usd = null" />
+          <q-input v-model.number="form.cache_write_1m_usd" label="Cache Write 5m ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.cache_write_1m_usd = null" />
+          <q-input v-model.number="form.cache_write_1h_1m_usd" label="Cache Write 1h ($/1MTok)" hint="Empty = same as 5m" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.cache_write_1h_1m_usd = null" />
           <q-input v-model.number="form.cache_read_1m_usd" label="Cache Read ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.cache_read_1m_usd = null" />
           <q-separator class="q-mt-md" />
           <div class="text-subtitle2">Long prompt pricing (optional)</div>
@@ -46,7 +47,8 @@
             <div class="text-caption text-grey">These prices apply to the whole request. Empty fields use the price above.</div>
             <q-input v-model.number="form.long_context_input_1m_usd" label="Input ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.long_context_input_1m_usd = null" />
             <q-input v-model.number="form.long_context_output_1m_usd" label="Output ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.long_context_output_1m_usd = null" />
-            <q-input v-model.number="form.long_context_cache_write_1m_usd" label="Cache Write ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.long_context_cache_write_1m_usd = null" />
+            <q-input v-model.number="form.long_context_cache_write_1m_usd" label="Cache Write 5m ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.long_context_cache_write_1m_usd = null" />
+            <q-input v-model.number="form.long_context_cache_write_1h_1m_usd" label="Cache Write 1h ($/1MTok)" hint="Empty = same as 5m" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.long_context_cache_write_1h_1m_usd = null" />
             <q-input v-model.number="form.long_context_cache_read_1m_usd" label="Cache Read ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.long_context_cache_read_1m_usd = null" />
           </template>
         </q-card-section>
@@ -82,11 +84,13 @@ const form = reactive({
   input_1m_usd: null as number | null,
   output_1m_usd: null as number | null,
   cache_write_1m_usd: null as number | null,
+  cache_write_1h_1m_usd: null as number | null,
   cache_read_1m_usd: null as number | null,
   long_context_threshold_tokens: null as number | null,
   long_context_input_1m_usd: null as number | null,
   long_context_output_1m_usd: null as number | null,
   long_context_cache_write_1m_usd: null as number | null,
+  long_context_cache_write_1h_1m_usd: null as number | null,
   long_context_cache_read_1m_usd: null as number | null,
 });
 
@@ -94,10 +98,12 @@ const priceFields = [
   'input_1m_usd',
   'output_1m_usd',
   'cache_write_1m_usd',
+  'cache_write_1h_1m_usd',
   'cache_read_1m_usd',
   'long_context_input_1m_usd',
   'long_context_output_1m_usd',
   'long_context_cache_write_1m_usd',
+  'long_context_cache_write_1h_1m_usd',
   'long_context_cache_read_1m_usd',
 ] as const;
 
@@ -127,7 +133,8 @@ const columns = [
   { name: 'name', label: 'Name', field: 'name', align: 'left' as const, sortable: true },
   { name: 'input_1m_usd', label: 'Input ($/1MTok)', field: 'input_1m_usd', align: 'right' as const, format: fmtPrice },
   { name: 'output_1m_usd', label: 'Output ($/1MTok)', field: 'output_1m_usd', align: 'right' as const, format: fmtPrice },
-  { name: 'cache_write_1m_usd', label: 'Cache Write ($/1MTok)', field: 'cache_write_1m_usd', align: 'right' as const, format: fmtPrice },
+  { name: 'cache_write_1m_usd', label: 'Cache Write 5m ($/1MTok)', field: 'cache_write_1m_usd', align: 'right' as const, format: fmtPrice },
+  { name: 'cache_write_1h_1m_usd', label: 'Cache Write 1h ($/1MTok)', field: 'cache_write_1h_1m_usd', align: 'right' as const, format: fmtPrice },
   { name: 'cache_read_1m_usd', label: 'Cache Read ($/1MTok)', field: 'cache_read_1m_usd', align: 'right' as const, format: fmtPrice },
   { name: 'long_context', label: 'Long Prompt Price (In / Out)', field: fmtLongContext, align: 'right' as const },
   { name: 'actions', label: 'Actions', field: 'id', align: 'right' as const },
@@ -175,11 +182,13 @@ function openEdit(row: Model) {
   form.input_1m_usd = row.input_1m_usd;
   form.output_1m_usd = row.output_1m_usd;
   form.cache_write_1m_usd = row.cache_write_1m_usd;
+  form.cache_write_1h_1m_usd = row.cache_write_1h_1m_usd;
   form.cache_read_1m_usd = row.cache_read_1m_usd;
   form.long_context_threshold_tokens = row.long_context_threshold_tokens;
   form.long_context_input_1m_usd = row.long_context_input_1m_usd;
   form.long_context_output_1m_usd = row.long_context_output_1m_usd;
   form.long_context_cache_write_1m_usd = row.long_context_cache_write_1m_usd;
+  form.long_context_cache_write_1h_1m_usd = row.long_context_cache_write_1h_1m_usd;
   form.long_context_cache_read_1m_usd = row.long_context_cache_read_1m_usd;
   showDialog.value = true;
 }
@@ -189,11 +198,13 @@ function resetForm() {
   form.input_1m_usd = null;
   form.output_1m_usd = null;
   form.cache_write_1m_usd = null;
+  form.cache_write_1h_1m_usd = null;
   form.cache_read_1m_usd = null;
   form.long_context_threshold_tokens = null;
   form.long_context_input_1m_usd = null;
   form.long_context_output_1m_usd = null;
   form.long_context_cache_write_1m_usd = null;
+  form.long_context_cache_write_1h_1m_usd = null;
   form.long_context_cache_read_1m_usd = null;
 }
 
@@ -218,11 +229,13 @@ async function onSave() {
     input_1m_usd: numberOrNull(form.input_1m_usd),
     output_1m_usd: numberOrNull(form.output_1m_usd),
     cache_write_1m_usd: numberOrNull(form.cache_write_1m_usd),
+    cache_write_1h_1m_usd: numberOrNull(form.cache_write_1h_1m_usd),
     cache_read_1m_usd: numberOrNull(form.cache_read_1m_usd),
     long_context_threshold_tokens: numberOrNull(form.long_context_threshold_tokens),
     long_context_input_1m_usd: tier ? numberOrNull(form.long_context_input_1m_usd) : null,
     long_context_output_1m_usd: tier ? numberOrNull(form.long_context_output_1m_usd) : null,
     long_context_cache_write_1m_usd: tier ? numberOrNull(form.long_context_cache_write_1m_usd) : null,
+    long_context_cache_write_1h_1m_usd: tier ? numberOrNull(form.long_context_cache_write_1h_1m_usd) : null,
     long_context_cache_read_1m_usd: tier ? numberOrNull(form.long_context_cache_read_1m_usd) : null,
   };
   saving.value = true;

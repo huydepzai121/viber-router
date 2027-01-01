@@ -9,11 +9,13 @@ pub struct Model {
     pub input_1m_usd: Option<f64>,
     pub output_1m_usd: Option<f64>,
     pub cache_write_1m_usd: Option<f64>,
+    pub cache_write_1h_1m_usd: Option<f64>,
     pub cache_read_1m_usd: Option<f64>,
     pub long_context_threshold_tokens: Option<i32>,
     pub long_context_input_1m_usd: Option<f64>,
     pub long_context_output_1m_usd: Option<f64>,
     pub long_context_cache_write_1m_usd: Option<f64>,
+    pub long_context_cache_write_1h_1m_usd: Option<f64>,
     pub long_context_cache_read_1m_usd: Option<f64>,
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
@@ -24,11 +26,13 @@ pub struct CreateModel {
     pub input_1m_usd: Option<f64>,
     pub output_1m_usd: Option<f64>,
     pub cache_write_1m_usd: Option<f64>,
+    pub cache_write_1h_1m_usd: Option<f64>,
     pub cache_read_1m_usd: Option<f64>,
     pub long_context_threshold_tokens: Option<i32>,
     pub long_context_input_1m_usd: Option<f64>,
     pub long_context_output_1m_usd: Option<f64>,
     pub long_context_cache_write_1m_usd: Option<f64>,
+    pub long_context_cache_write_1h_1m_usd: Option<f64>,
     pub long_context_cache_read_1m_usd: Option<f64>,
 }
 
@@ -42,6 +46,8 @@ pub struct UpdateModel {
     #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
     pub cache_write_1m_usd: Option<Option<f64>>,
     #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
+    pub cache_write_1h_1m_usd: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
     pub cache_read_1m_usd: Option<Option<f64>>,
     #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
     pub long_context_threshold_tokens: Option<Option<i32>>,
@@ -51,6 +57,8 @@ pub struct UpdateModel {
     pub long_context_output_1m_usd: Option<Option<f64>>,
     #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
     pub long_context_cache_write_1m_usd: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
+    pub long_context_cache_write_1h_1m_usd: Option<Option<f64>>,
     #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
     pub long_context_cache_read_1m_usd: Option<Option<f64>>,
 }

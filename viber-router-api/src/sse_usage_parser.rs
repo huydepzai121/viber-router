@@ -3,6 +3,8 @@ pub struct ParsedUsage {
     pub input_tokens: i32,
     pub output_tokens: i32,
     pub cache_creation_tokens: Option<i32>,
+    /// Part of `cache_creation_tokens` written with a 1-hour TTL.
+    pub cache_creation_1h_tokens: Option<i32>,
     pub cache_read_tokens: Option<i32>,
 }
 
@@ -11,7 +13,17 @@ pub struct SseUsageParser {
     input_tokens: Option<i32>,
     output_tokens: Option<i32>,
     cache_creation_tokens: Option<i32>,
+    cache_creation_1h_tokens: Option<i32>,
     cache_read_tokens: Option<i32>,
+}
+
+/// Read `cache_creation.ephemeral_1h_input_tokens` from an Anthropic `usage` object.
+pub fn cache_creation_1h_tokens(usage: &serde_json::Value) -> Option<i32> {
+    usage
+        .get("cache_creation")?
+        .get("ephemeral_1h_input_tokens")?
+        .as_i64()
+        .map(|v| v as i32)
 }
 
 impl SseUsageParser {
@@ -21,6 +33,7 @@ impl SseUsageParser {
             input_tokens: None,
             output_tokens: None,
             cache_creation_tokens: None,
+            cache_creation_1h_tokens: None,
             cache_read_tokens: None,
         }
     }
@@ -38,6 +51,7 @@ impl SseUsageParser {
                 input_tokens: input,
                 output_tokens: output,
                 cache_creation_tokens: self.cache_creation_tokens,
+                cache_creation_1h_tokens: self.cache_creation_1h_tokens,
                 cache_read_tokens: self.cache_read_tokens,
             }),
             _ => None,
@@ -94,6 +108,7 @@ impl SseUsageParser {
                         .get("cache_creation_input_tokens")
                         .and_then(|v| v.as_i64())
                         .map(|v| v as i32);
+                    self.cache_creation_1h_tokens = cache_creation_1h_tokens(usage);
                     self.cache_read_tokens = usage
                         .get("cache_read_input_tokens")
                         .and_then(|v| v.as_i64())
@@ -124,6 +139,11 @@ impl SseUsageParser {
                         && (cc > 0 || self.cache_creation_tokens.is_none())
                     {
                         self.cache_creation_tokens = Some(cc);
+                    }
+                    if let Some(cc_1h) = cache_creation_1h_tokens(usage)
+                        && (cc_1h > 0 || self.cache_creation_1h_tokens.is_none())
+                    {
+                        self.cache_creation_1h_tokens = Some(cc_1h);
                     }
                     if let Some(cr) = usage
                         .get("cache_read_input_tokens")
@@ -182,6 +202,25 @@ mod tests {
         assert_eq!(result.output_tokens, 300);
         assert_eq!(result.cache_creation_tokens, Some(100));
         assert_eq!(result.cache_read_tokens, Some(200));
+    }
+
+    #[test]
+    fn test_cache_creation_1h_tokens() {
+        let usage = r#"{"input_tokens":5,"output_tokens":7,"cache_creation_input_tokens":100,"cache_creation":{"ephemeral_5m_input_tokens":40,"ephemeral_1h_input_tokens":60}}"#;
+        let zero = r#"{"input_tokens":0,"output_tokens":7}"#;
+        // Reported in message_start, or only in message_delta by some gateways
+        for (start, delta) in [(usage, zero), (zero, usage)] {
+            let mut parser = SseUsageParser::new();
+            parser.feed(
+                format!(
+                    "data: {{\"type\":\"message_start\",\"message\":{{\"usage\":{start}}}}}\n\ndata: {{\"type\":\"message_delta\",\"usage\":{delta}}}\n\n"
+                )
+                .as_bytes(),
+            );
+            let result = parser.finish().unwrap();
+            assert_eq!(result.cache_creation_tokens, Some(100));
+            assert_eq!(result.cache_creation_1h_tokens, Some(60));
+        }
     }
 
     #[test]
