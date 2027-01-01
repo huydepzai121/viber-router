@@ -21,11 +21,13 @@ export interface Model {
   input_1m_usd: number | null;
   output_1m_usd: number | null;
   cache_write_1m_usd: number | null;
+  cache_write_1h_1m_usd: number | null;
   cache_read_1m_usd: number | null;
   long_context_threshold_tokens: number | null;
   long_context_input_1m_usd: number | null;
   long_context_output_1m_usd: number | null;
   long_context_cache_write_1m_usd: number | null;
+  long_context_cache_write_1h_1m_usd: number | null;
   long_context_cache_read_1m_usd: number | null;
   created_at: string;
 }

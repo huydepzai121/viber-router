@@ -29,6 +29,7 @@ pub struct LongContextPricing {
     pub input_1m_usd: f64,
     pub output_1m_usd: f64,
     pub cache_write_1m_usd: f64,
+    pub cache_write_1h_1m_usd: f64,
     pub cache_read_1m_usd: f64,
 }
 
@@ -37,6 +38,7 @@ pub struct ModelPricing {
     pub input_1m_usd: f64,
     pub output_1m_usd: f64,
     pub cache_write_1m_usd: f64,
+    pub cache_write_1h_1m_usd: f64,
     pub cache_read_1m_usd: f64,
     pub long_context: Option<LongContextPricing>,
 }
@@ -44,15 +46,18 @@ pub struct ModelPricing {
 impl ModelPricing {
     /// Returns `None` unless the model has both base input and output prices.
     /// Unset long-context prices fall back to the matching base price.
+    /// An unset 1h cache write price falls back to the 5m price of the same tier first.
     fn from_model(m: &Model) -> Option<Self> {
         let input_1m_usd = m.input_1m_usd?;
         let output_1m_usd = m.output_1m_usd?;
         let cache_write_1m_usd = m.cache_write_1m_usd.unwrap_or(0.0);
+        let cache_write_1h_1m_usd = m.cache_write_1h_1m_usd.unwrap_or(cache_write_1m_usd);
         let cache_read_1m_usd = m.cache_read_1m_usd.unwrap_or(0.0);
         Some(Self {
             input_1m_usd,
             output_1m_usd,
             cache_write_1m_usd,
+            cache_write_1h_1m_usd,
             cache_read_1m_usd,
             long_context: m
                 .long_context_threshold_tokens
@@ -63,6 +68,10 @@ impl ModelPricing {
                     cache_write_1m_usd: m
                         .long_context_cache_write_1m_usd
                         .unwrap_or(cache_write_1m_usd),
+                    cache_write_1h_1m_usd: m
+                        .long_context_cache_write_1h_1m_usd
+                        .or(m.long_context_cache_write_1m_usd)
+                        .unwrap_or(cache_write_1h_1m_usd),
                     cache_read_1m_usd: m
                         .long_context_cache_read_1m_usd
                         .unwrap_or(cache_read_1m_usd),

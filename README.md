@@ -11,7 +11,7 @@ Around that core relay path sit the things you'd want from a proxy you actually 
 - **Group-based routing** — each group is an ordered list of upstream servers, each with its own key and its own model-name mapping.
 - **Per-server model mapping** — send `claude-opus-4-5` and have one server receive that name while another receives whatever alias it expects.
 - **TTFT monitoring** — Time-to-First-Token is recorded for every streaming request, with average, p50, and p95 views, a scatter chart, and a navigable time window.
-- **Token and cost tracking** — token usage is parsed inline and priced against the model table, including an optional second price for prompts over a token threshold.
+- **Token and cost tracking** — token usage is parsed inline and priced against the model table, including separate 5-minute and 1-hour cache write prices and an optional second price for prompts over a token threshold.
 - **Proxy logs** — a searchable request log showing status, latency, server, and group.
 - **Telegram alerts** — a notification fires when an upstream returns a monitored status, with a configurable code list and cooldown so you're not spammed.
 - **Dynamic per-server keys** — a proxy key can embed override keys for individual servers when you need them.

@@ -55,7 +55,8 @@ async fn list_models(
         let rows = sqlx::query_as::<_, Model>(
             "SELECT id, name, input_1m_usd, output_1m_usd, cache_write_1m_usd, cache_read_1m_usd, \
              long_context_threshold_tokens, long_context_input_1m_usd, long_context_output_1m_usd, \
-             long_context_cache_write_1m_usd, long_context_cache_read_1m_usd, created_at \
+             long_context_cache_write_1m_usd, long_context_cache_read_1m_usd, \
+             cache_write_1h_1m_usd, long_context_cache_write_1h_1m_usd, created_at \
              FROM models WHERE name ILIKE $1 ORDER BY name LIMIT $2 OFFSET $3",
         )
         .bind(pattern)
@@ -75,7 +76,8 @@ async fn list_models(
         let rows = sqlx::query_as::<_, Model>(
             "SELECT id, name, input_1m_usd, output_1m_usd, cache_write_1m_usd, cache_read_1m_usd, \
              long_context_threshold_tokens, long_context_input_1m_usd, long_context_output_1m_usd, \
-             long_context_cache_write_1m_usd, long_context_cache_read_1m_usd, created_at \
+             long_context_cache_write_1m_usd, long_context_cache_read_1m_usd, \
+             cache_write_1h_1m_usd, long_context_cache_write_1h_1m_usd, created_at \
              FROM models ORDER BY name LIMIT $1 OFFSET $2",
         )
         .bind(limit)
@@ -111,6 +113,11 @@ async fn create_model(
         ("output_1m_usd", input.output_1m_usd),
         ("cache_write_1m_usd", input.cache_write_1m_usd),
         ("cache_read_1m_usd", input.cache_read_1m_usd),
+        ("cache_write_1h_1m_usd", input.cache_write_1h_1m_usd),
+        (
+            "long_context_cache_write_1h_1m_usd",
+            input.long_context_cache_write_1h_1m_usd,
+        ),
         (
             "long_context_input_1m_usd",
             input.long_context_input_1m_usd,
@@ -150,8 +157,9 @@ async fn create_model(
     let model = sqlx::query_as::<_, Model>(
         "INSERT INTO models (name, input_1m_usd, output_1m_usd, cache_write_1m_usd, cache_read_1m_usd, \
          long_context_threshold_tokens, long_context_input_1m_usd, long_context_output_1m_usd, \
-         long_context_cache_write_1m_usd, long_context_cache_read_1m_usd) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *",
+         long_context_cache_write_1m_usd, long_context_cache_read_1m_usd, \
+         cache_write_1h_1m_usd, long_context_cache_write_1h_1m_usd) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *",
     )
     .bind(&name)
     .bind(input.input_1m_usd)
@@ -163,6 +171,8 @@ async fn create_model(
     .bind(input.long_context_output_1m_usd)
     .bind(input.long_context_cache_write_1m_usd)
     .bind(input.long_context_cache_read_1m_usd)
+    .bind(input.cache_write_1h_1m_usd)
+    .bind(input.long_context_cache_write_1h_1m_usd)
     .fetch_one(&state.db)
     .await
     .map_err(|e| {
@@ -187,6 +197,11 @@ async fn update_model(
         ("output_1m_usd", &input.output_1m_usd),
         ("cache_write_1m_usd", &input.cache_write_1m_usd),
         ("cache_read_1m_usd", &input.cache_read_1m_usd),
+        ("cache_write_1h_1m_usd", &input.cache_write_1h_1m_usd),
+        (
+            "long_context_cache_write_1h_1m_usd",
+            &input.long_context_cache_write_1h_1m_usd,
+        ),
         (
             "long_context_input_1m_usd",
             &input.long_context_input_1m_usd,
@@ -251,7 +266,9 @@ async fn update_model(
          long_context_input_1m_usd = CASE WHEN $13 THEN $14 ELSE long_context_input_1m_usd END, \
          long_context_output_1m_usd = CASE WHEN $15 THEN $16 ELSE long_context_output_1m_usd END, \
          long_context_cache_write_1m_usd = CASE WHEN $17 THEN $18 ELSE long_context_cache_write_1m_usd END, \
-         long_context_cache_read_1m_usd = CASE WHEN $19 THEN $20 ELSE long_context_cache_read_1m_usd END \
+         long_context_cache_read_1m_usd = CASE WHEN $19 THEN $20 ELSE long_context_cache_read_1m_usd END, \
+         cache_write_1h_1m_usd = CASE WHEN $21 THEN $22 ELSE cache_write_1h_1m_usd END, \
+         long_context_cache_write_1h_1m_usd = CASE WHEN $23 THEN $24 ELSE long_context_cache_write_1h_1m_usd END \
          WHERE id = $2 RETURNING *",
     )
     .bind(&input.name)
@@ -274,6 +291,10 @@ async fn update_model(
     .bind(input.long_context_cache_write_1m_usd.flatten())
     .bind(input.long_context_cache_read_1m_usd.is_some())
     .bind(input.long_context_cache_read_1m_usd.flatten())
+    .bind(input.cache_write_1h_1m_usd.is_some())
+    .bind(input.cache_write_1h_1m_usd.flatten())
+    .bind(input.long_context_cache_write_1h_1m_usd.is_some())
+    .bind(input.long_context_cache_write_1h_1m_usd.flatten())
     .fetch_optional(&state.db)
     .await
     .map_err(|e| {

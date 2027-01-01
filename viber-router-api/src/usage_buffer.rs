@@ -12,6 +12,7 @@ pub struct TokenUsageEntry {
     pub input_tokens: i32,
     pub output_tokens: i32,
     pub cache_creation_tokens: Option<i32>,
+    pub cache_creation_1h_tokens: Option<i32>,
     pub cache_read_tokens: Option<i32>,
     pub is_dynamic_key: bool,
     pub key_hash: Option<String>,
@@ -76,6 +77,7 @@ async fn flush_batch(pool: &PgPool, entries: &[TokenUsageEntry]) {
     let mut input_tokens_vec = Vec::with_capacity(len);
     let mut output_tokens_vec = Vec::with_capacity(len);
     let mut cache_creation_vec: Vec<Option<i32>> = Vec::with_capacity(len);
+    let mut cache_creation_1h_vec: Vec<Option<i32>> = Vec::with_capacity(len);
     let mut cache_read_vec: Vec<Option<i32>> = Vec::with_capacity(len);
     let mut is_dynamic_keys = Vec::with_capacity(len);
     let mut key_hashes: Vec<Option<String>> = Vec::with_capacity(len);
@@ -94,6 +96,7 @@ async fn flush_batch(pool: &PgPool, entries: &[TokenUsageEntry]) {
         input_tokens_vec.push(e.input_tokens);
         output_tokens_vec.push(e.output_tokens);
         cache_creation_vec.push(e.cache_creation_tokens);
+        cache_creation_1h_vec.push(e.cache_creation_1h_tokens);
         cache_read_vec.push(e.cache_read_tokens);
         is_dynamic_keys.push(e.is_dynamic_key);
         key_hashes.push(e.key_hash.clone());
@@ -108,12 +111,12 @@ async fn flush_batch(pool: &PgPool, entries: &[TokenUsageEntry]) {
         "INSERT INTO token_usage_logs \
          (id, created_at, group_id, server_id, model, input_tokens, output_tokens, \
           cache_creation_tokens, cache_read_tokens, is_dynamic_key, key_hash, group_key_id, \
-          cost_usd, subscription_id, user_endpoint_id, content_hash) \
+          cost_usd, subscription_id, user_endpoint_id, content_hash, cache_creation_1h_tokens) \
          SELECT * FROM UNNEST(\
            $1::uuid[], $2::timestamptz[], $3::uuid[], $4::uuid[], \
            $5::text[], $6::integer[], $7::integer[], \
            $8::integer[], $9::integer[], $10::boolean[], $11::text[], $12::uuid[], \
-           $13::float8[], $14::uuid[], $15::uuid[], $16::text[])",
+           $13::float8[], $14::uuid[], $15::uuid[], $16::text[], $17::integer[])",
     )
     .bind(&ids)
     .bind(&created_ats)
@@ -131,6 +134,7 @@ async fn flush_batch(pool: &PgPool, entries: &[TokenUsageEntry]) {
     .bind(&subscription_ids)
     .bind(&user_endpoint_ids)
     .bind(&content_hashes)
+    .bind(&cache_creation_1h_vec)
     .execute(pool)
     .await;
 
@@ -152,6 +156,7 @@ mod tests {
             input_tokens: 100,
             output_tokens: 200,
             cache_creation_tokens: None,
+            cache_creation_1h_tokens: None,
             cache_read_tokens: None,
             is_dynamic_key: false,
             key_hash: None,

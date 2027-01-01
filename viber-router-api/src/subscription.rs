@@ -648,34 +648,44 @@ pub fn calculate_cost(
     input_tokens: i32,
     output_tokens: i32,
     cache_creation_tokens: Option<i32>,
+    cache_creation_1h_tokens: Option<i32>,
     cache_read_tokens: Option<i32>,
     normalize_cache_read: bool,
 ) -> f64 {
     let cache_creation = cache_creation_tokens.unwrap_or(0);
     let cache_read = cache_read_tokens.unwrap_or(0);
+    // 1h writes are part of cache_creation_tokens; the rest are 5m writes.
+    let cache_creation_1h = cache_creation_1h_tokens
+        .unwrap_or(0)
+        .clamp(0, cache_creation.max(0));
+    let cache_creation_5m = cache_creation - cache_creation_1h;
 
     // The tier is chosen per request from the full prompt size, cached tokens included,
     // and applies to every token of the request.
     let prompt_tokens = i64::from(input_tokens) + i64::from(cache_creation) + i64::from(cache_read);
-    let (input_price, output_price, cache_write_price, cache_read_price) =
+    let (input_price, output_price, cache_write_price, cache_write_1h_price, cache_read_price) =
         match &pricing.long_context {
             Some(lc) if prompt_tokens > i64::from(lc.threshold_tokens) => (
                 lc.input_1m_usd,
                 lc.output_1m_usd,
                 lc.cache_write_1m_usd,
+                lc.cache_write_1h_1m_usd,
                 lc.cache_read_1m_usd,
             ),
             _ => (
                 pricing.input_1m_usd,
                 pricing.output_1m_usd,
                 pricing.cache_write_1m_usd,
+                pricing.cache_write_1h_1m_usd,
                 pricing.cache_read_1m_usd,
             ),
         };
 
     let inp = (input_tokens as f64) * input_price * rate_input;
     let out = (output_tokens as f64) * output_price * rate_output;
-    let cw = (cache_creation as f64) * cache_write_price * rate_cache_write;
+    let cw = ((cache_creation_5m as f64) * cache_write_price
+        + (cache_creation_1h as f64) * cache_write_1h_price)
+        * rate_cache_write;
     let cr = if normalize_cache_read {
         (cache_read as f64) * input_price * rate_input
     } else {
@@ -821,20 +831,23 @@ mod tests {
             input_1m_usd: 0.10,
             output_1m_usd: 0.50,
             cache_write_1m_usd: 0.125,
+            cache_write_1h_1m_usd: 0.20,
             cache_read_1m_usd: 0.01,
             long_context: Some(LongContextPricing {
                 threshold_tokens: 100_000,
                 input_1m_usd: 0.50,
                 output_1m_usd: 2.50,
                 cache_write_1m_usd: 0.625,
+                cache_write_1h_1m_usd: 1.0,
                 cache_read_1m_usd: 0.05,
             }),
         };
-        let cost = |input, cw, cr, normalize| {
+        let cost_1h = |input, cw, cw_1h, cr, normalize| {
             calculate_cost(
-                &pricing, 1.0, 1.0, 1.0, 1.0, input, 1000, cw, cr, normalize,
+                &pricing, 1.0, 1.0, 1.0, 1.0, input, 1000, cw, cw_1h, cr, normalize,
             )
         };
+        let cost = |input, cw, cr, normalize| cost_1h(input, cw, None, cr, normalize);
         let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-10, "{a} != {b}");
 
         // Exactly at the threshold stays on base prices
@@ -851,6 +864,20 @@ mod tests {
             cost(1000, None, Some(100_000), true),
             0.0005 + 0.0025 + 0.05,
         );
+        // 1h writes use their own price in both tiers; the remainder is billed as 5m
+        close(
+            cost_1h(1000, Some(10_000), Some(4_000), None, false),
+            0.0001 + 0.0005 + 0.00075 + 0.0008,
+        );
+        close(
+            cost_1h(1000, Some(100_000), Some(40_000), None, false),
+            0.0005 + 0.0025 + 0.0375 + 0.04,
+        );
+        // A 1h count above the total is capped at the total
+        close(
+            cost_1h(1000, Some(10_000), Some(20_000), None, false),
+            0.0001 + 0.0005 + 0.002,
+        );
     }
 
     #[test]
@@ -859,12 +886,13 @@ mod tests {
             input_1m_usd: 3.0,
             output_1m_usd: 15.0,
             cache_write_1m_usd: 3.75,
+            cache_write_1h_1m_usd: 6.0,
             cache_read_1m_usd: 0.30,
             long_context: None,
         };
         let cost = calculate_cost(
             &pricing, 1.0, 1.0, 1.0, 1.0, // rates = 1x
-            1000, 500, None, None, false,
+            1000, 500, None, None, None, false,
         );
         // input: 1000 * 3.0 / 1M = 0.003
         // output: 500 * 15.0 / 1M = 0.0075
@@ -878,6 +906,7 @@ mod tests {
             input_1m_usd: 3.0,
             output_1m_usd: 15.0,
             cache_write_1m_usd: 3.75,
+            cache_write_1h_1m_usd: 6.0,
             cache_read_1m_usd: 0.30,
             long_context: None,
         };
@@ -890,6 +919,7 @@ mod tests {
             1000,
             500,
             Some(200),
+            None,
             Some(300),
             false,
         );
@@ -903,12 +933,13 @@ mod tests {
             input_1m_usd: 3.0,
             output_1m_usd: 15.0,
             cache_write_1m_usd: 3.75,
+            cache_write_1h_1m_usd: 6.0,
             cache_read_1m_usd: 0.30,
             long_context: None,
         };
         let cost = calculate_cost(
             &pricing, 0.5, 2.0, 1.0, 1.0, // input at 50%, output at 200%
-            1000, 500, None, None, false,
+            1000, 500, None, None, None, false,
         );
         let expected = (1000.0 * 3.0 * 0.5 + 500.0 * 15.0 * 2.0) / 1_000_000.0;
         assert!((cost - expected).abs() < 1e-10);
@@ -920,6 +951,7 @@ mod tests {
             input_1m_usd: 3.0,
             output_1m_usd: 15.0,
             cache_write_1m_usd: 3.75,
+            cache_write_1h_1m_usd: 6.0,
             cache_read_1m_usd: 0.30,
             long_context: None,
         };
@@ -932,6 +964,7 @@ mod tests {
             1.0,
             1000,
             500,
+            None,
             None,
             Some(300),
             true,

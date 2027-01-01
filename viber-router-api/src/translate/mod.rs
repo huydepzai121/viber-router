@@ -283,6 +283,17 @@ fn resolve_max_tokens(primary: Option<&Value>, fallback: Option<&Value>) -> i64 
         .unwrap_or(DEFAULT_MAX_TOKENS)
 }
 
+/// Copy a client's `cache_control` onto the Anthropic counterpart of the same
+/// object, TTL included.
+///
+/// This is not an OpenAI field, but it is the widely used extension by which
+/// OpenAI-format clients place Anthropic cache breakpoints.
+fn copy_cache_control(out: &mut Value, src: &Value) {
+    if let Some(cc) = src.get("cache_control").filter(|cc| cc.is_object()) {
+        out["cache_control"] = cc.clone();
+    }
+}
+
 /// Copy `temperature`, `top_p`, and `stream` across unchanged, and normalise
 /// `stop` (string or array) into Anthropic's `stop_sequences`.
 ///
@@ -296,6 +307,8 @@ fn apply_common_sampling(out: &mut Value, src: &Value) {
             out[field] = v.clone();
         }
     }
+    // Top-level `cache_control` is Anthropic's automatic caching.
+    copy_cache_control(out, src);
     if let Some(stream) = src.get("stream").and_then(|v| v.as_bool()) {
         out["stream"] = json!(stream);
     }

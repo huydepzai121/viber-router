@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    TranslateError, apply_common_sampling, resolve_max_tokens, tool_arguments_from_input,
+    TranslateError, apply_common_sampling, copy_cache_control, resolve_max_tokens, tool_arguments_from_input,
     tool_input_from_arguments,
 };
 
@@ -36,7 +36,7 @@ pub fn request_to_anthropic(src: &Value) -> Result<(Value, Option<String>), Tran
         .and_then(|m| m.as_array())
         .ok_or_else(|| TranslateError::invalid_request("Missing required field: messages"))?;
 
-    let (system_text, anthropic_messages) = convert_messages(messages)?;
+    let (mut system_blocks, anthropic_messages) = convert_messages(messages)?;
     out.insert("messages".to_string(), Value::Array(anthropic_messages));
 
     out.insert(
@@ -50,8 +50,6 @@ pub fn request_to_anthropic(src: &Value) -> Result<(Value, Option<String>), Tran
     let mut out = Value::Object(out);
     apply_common_sampling(&mut out, src);
 
-    let mut system_parts: Vec<String> = system_text.into_iter().collect();
-
     let mut tools = convert_tools(src.get("tools"))?;
     let mut tool_choice = convert_tool_choice(src.get("tool_choice"))?;
 
@@ -59,11 +57,11 @@ pub fn request_to_anthropic(src: &Value) -> Result<(Value, Option<String>), Tran
         src.get("response_format"),
         &mut tools,
         &mut tool_choice,
-        &mut system_parts,
+        &mut system_blocks,
     )?;
 
-    if !system_parts.is_empty() {
-        out["system"] = json!(system_parts.join("\n\n"));
+    if let Some(system) = system_from_blocks(system_blocks) {
+        out["system"] = system;
     }
     if !tools.is_empty() {
         out["tools"] = Value::Array(tools);
@@ -123,6 +121,46 @@ fn extract_text(content: Option<&Value>) -> String {
     }
 }
 
+/// Translate a `system`/`developer` message into Anthropic text blocks.
+///
+/// Parts stay separate only when one of them is a cache breakpoint, because the
+/// breakpoint's position is then significant.
+fn system_blocks_from_message(msg: &Value) -> Vec<Value> {
+    let has_breakpoint = |v: &Value| v.get("cache_control").is_some_and(Value::is_object);
+    let mut blocks = match msg.get("content") {
+        Some(Value::Array(parts)) if parts.iter().any(has_breakpoint) => parts
+            .iter()
+            .filter_map(|part| {
+                let text = part.get("text")?.as_str().filter(|t| !t.is_empty())?;
+                let mut block = json!({"type": "text", "text": text});
+                copy_cache_control(&mut block, part);
+                Some(block)
+            })
+            .collect(),
+        content => match extract_text(content) {
+            text if text.is_empty() => vec![],
+            text => vec![json!({"type": "text", "text": text})],
+        },
+    };
+    if let Some(last) = blocks.last_mut() {
+        copy_cache_control(last, msg);
+    }
+    blocks
+}
+
+/// Collapse system blocks to a plain string unless a cache breakpoint requires
+/// the array form.
+fn system_from_blocks(blocks: Vec<Value>) -> Option<Value> {
+    if blocks.is_empty() {
+        return None;
+    }
+    if blocks.iter().any(|b| b.get("cache_control").is_some()) {
+        return Some(Value::Array(blocks));
+    }
+    let texts: Vec<&str> = blocks.iter().filter_map(|b| b["text"].as_str()).collect();
+    Some(json!(texts.join("\n\n")))
+}
+
 /// Parse a Chat Completions `image_url.url` into an Anthropic image block.
 ///
 /// A `data:` URL becomes a `base64` source; anything else is treated as a
@@ -175,7 +213,9 @@ fn content_blocks(content: Option<&Value>, msg_index: usize) -> Result<Vec<Value
                         if let Some(text) = part.get("text").and_then(|t| t.as_str())
                             && !text.is_empty()
                         {
-                            blocks.push(json!({"type": "text", "text": text}));
+                            let mut block = json!({"type": "text", "text": text});
+                            copy_cache_control(&mut block, part);
+                            blocks.push(block);
                         }
                     }
                     "image_url" => {
@@ -188,7 +228,9 @@ fn content_blocks(content: Option<&Value>, msg_index: usize) -> Result<Vec<Value
                                     "messages[{msg_index}]: image_url part missing image_url.url"
                                 ))
                             })?;
-                        blocks.push(image_block_from_image_url(url, msg_index)?);
+                        let mut block = image_block_from_image_url(url, msg_index)?;
+                        copy_cache_control(&mut block, part);
+                        blocks.push(block);
                     }
                     other => {
                         return Err(TranslateError::invalid_request(format!(
@@ -240,15 +282,17 @@ fn tool_result_block(msg: &Value, msg_index: usize) -> Result<Value, TranslateEr
         Some(other) => other.clone(),
         None => json!(""),
     };
-    Ok(json!({
+    let mut block = json!({
         "type": "tool_result",
         "tool_use_id": tool_call_id,
         "content": content
-    }))
+    });
+    copy_cache_control(&mut block, msg);
+    Ok(block)
 }
 
 /// Translate the Chat Completions `messages` array into Anthropic `system`
-/// text plus an Anthropic `messages` array.
+/// text blocks plus an Anthropic `messages` array.
 ///
 /// `system`/`developer` messages are extracted regardless of position.
 /// Consecutive `tool`/`function` messages are merged into a single Anthropic
@@ -256,8 +300,8 @@ fn tool_result_block(msg: &Value, msg_index: usize) -> Result<Value, TranslateEr
 /// assistant turn to arrive together. A leading synthetic user message is
 /// inserted if the conversation would otherwise not start with `user` —
 /// Anthropic requires the first message to be from the user.
-fn convert_messages(messages: &[Value]) -> Result<(Vec<String>, Vec<Value>), TranslateError> {
-    let mut system_parts = Vec::new();
+fn convert_messages(messages: &[Value]) -> Result<(Vec<Value>, Vec<Value>), TranslateError> {
+    let mut system_blocks = Vec::new();
     let mut out: Vec<Value> = Vec::new();
     let mut pending_tool_results: Vec<Value> = Vec::new();
 
@@ -278,10 +322,7 @@ fn convert_messages(messages: &[Value]) -> Result<(Vec<String>, Vec<Value>), Tra
 
         match role {
             "system" | "developer" => {
-                let text = extract_text(msg.get("content"));
-                if !text.is_empty() {
-                    system_parts.push(text);
-                }
+                system_blocks.extend(system_blocks_from_message(msg));
             }
             "assistant" => {
                 let mut content = content_blocks(msg.get("content"), i)?;
@@ -290,10 +331,16 @@ fn convert_messages(messages: &[Value]) -> Result<(Vec<String>, Vec<Value>), Tra
                 {
                     content.extend(tool_use_blocks(tool_calls, i)?);
                 }
+                if let Some(last) = content.last_mut() {
+                    copy_cache_control(last, msg);
+                }
                 out.push(json!({"role": "assistant", "content": content}));
             }
             _ => {
-                let content = content_blocks(msg.get("content"), i)?;
+                let mut content = content_blocks(msg.get("content"), i)?;
+                if let Some(last) = content.last_mut() {
+                    copy_cache_control(last, msg);
+                }
                 out.push(json!({"role": "user", "content": content}));
             }
         }
@@ -310,7 +357,7 @@ fn convert_messages(messages: &[Value]) -> Result<(Vec<String>, Vec<Value>), Tra
         );
     }
 
-    Ok((system_parts, out))
+    Ok((system_blocks, out))
 }
 
 /// Whether a synthetic leading user message must be inserted.
@@ -357,6 +404,8 @@ fn convert_tools(tools: Option<&Value>) -> Result<Vec<Value>, TranslateError> {
         if let Some(desc) = function.get("description") {
             entry["description"] = desc.clone();
         }
+        copy_cache_control(&mut entry, function);
+        copy_cache_control(&mut entry, tool);
         out.push(entry);
     }
     Ok(out)
@@ -405,14 +454,14 @@ fn apply_response_format(
     response_format: Option<&Value>,
     tools: &mut Vec<Value>,
     tool_choice: &mut Option<Value>,
-    system_parts: &mut Vec<String>,
+    system_blocks: &mut Vec<Value>,
 ) -> Result<Option<String>, TranslateError> {
     let Some(rf) = response_format else {
         return Ok(None);
     };
     match rf.get("type").and_then(|t| t.as_str()) {
         Some("json_object") => {
-            system_parts.push(JSON_OBJECT_INSTRUCTION.to_string());
+            system_blocks.push(json!({"type": "text", "text": JSON_OBJECT_INSTRUCTION}));
             Ok(None)
         }
         Some("json_schema") => {
@@ -601,6 +650,42 @@ mod tests {
         assert_eq!(out["system"], "Be terse.");
         assert_eq!(out["messages"].as_array().unwrap().len(), 1);
         assert_eq!(out["messages"][0]["role"], "user");
+    }
+
+    #[test]
+    fn cache_control_ttl_reaches_every_anthropic_counterpart() {
+        let h1 = json!({"type": "ephemeral", "ttl": "1h"});
+        let m5 = json!({"type": "ephemeral"});
+        let src = json!({
+            "model": "m",
+            "cache_control": h1,
+            "tools": [{"type": "function", "function": {"name": "f"}, "cache_control": h1}],
+            "messages": [
+                {"role": "system", "content": [
+                    {"type": "text", "text": "A", "cache_control": h1},
+                    {"type": "text", "text": "B"}
+                ]},
+                {"role": "user", "content": [{"type": "text", "text": "hi", "cache_control": m5}]},
+                {"role": "assistant", "content": null, "tool_calls": [
+                    {"id": "t", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+                ]},
+                {"role": "tool", "tool_call_id": "t", "content": "ok", "cache_control": h1},
+                {"role": "user", "content": "more", "cache_control": h1}
+            ]
+        });
+        let (out, _) = request_to_anthropic(&src).unwrap();
+        assert_eq!(out["cache_control"], h1);
+        assert_eq!(out["tools"][0]["cache_control"], h1);
+        assert_eq!(
+            out["system"],
+            json!([
+                {"type": "text", "text": "A", "cache_control": h1},
+                {"type": "text", "text": "B"}
+            ])
+        );
+        assert_eq!(out["messages"][0]["content"][0]["cache_control"], m5);
+        assert_eq!(out["messages"][2]["content"][0]["cache_control"], h1);
+        assert_eq!(out["messages"][3]["content"][0]["cache_control"], h1);
     }
 
     #[test]
