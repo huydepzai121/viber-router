@@ -9,6 +9,7 @@ A request comes in on `/v1/*` carrying a proxy-issued key. Viber Router reads th
 Around that core relay path sit the things you'd want from a proxy you actually run in production:
 
 - **Group-based routing** — each group is an ordered list of upstream servers, each with its own key and its own model-name mapping.
+- **OpenAI-compatible clients** — `/v1/chat/completions` (and `/v1/responses`) accept OpenAI-format requests, streaming or not, and translate them to Anthropic Messages. Point an OpenAI SDK at `http://<host>:3333/v1` with the same proxy key; upstream servers must still speak the Anthropic API.
 - **Per-server model mapping** — send `claude-opus-4-5` and have one server receive that name while another receives whatever alias it expects.
 - **TTFT monitoring** — Time-to-First-Token is recorded for every streaming request, with average, p50, and p95 views, a scatter chart, and a navigable time window.
 - **Token and cost tracking** — token usage is parsed inline and priced against the model table, including an optional second price for prompts over a token threshold.

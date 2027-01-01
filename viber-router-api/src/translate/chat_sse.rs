@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{chat::map_stop_reason, tool_arguments_from_input};
+use super::{chat::{build_usage, map_stop_reason}, tool_arguments_from_input};
 
 /// One in-flight Anthropic `tool_use` content block being streamed.
 struct ToolCallState {
@@ -42,6 +42,8 @@ struct ToolCallState {
 pub struct ChatSseTranslator {
     buffer: Vec<u8>,
     completion_id: String,
+    /// Unix timestamp shared by every chunk, as OpenAI does.
+    created: i64,
     /// The model reported on every chunk: the client's requested name when one
     /// was supplied, otherwise filled from the upstream's own
     /// `message_start.message.model`.
@@ -53,8 +55,8 @@ pub struct ChatSseTranslator {
     /// Tool calls started so far, most recent last; searched from the back
     /// since deltas almost always target the most recently opened block.
     tool_calls: Vec<ToolCallState>,
-    input_tokens: i32,
-    cache_read_tokens: Option<i32>,
+    /// Anthropic `usage` from `message_start`; carries the prompt-side counts.
+    start_usage: Value,
     /// Whether the role-announcing first chunk has been emitted yet.
     started: bool,
     finished: bool,
@@ -68,12 +70,12 @@ impl ChatSseTranslator {
         Self {
             buffer: Vec::new(),
             completion_id: format!("chatcmpl-{}", Uuid::new_v4().simple()),
+            created: chrono::Utc::now().timestamp(),
             model: client_model.unwrap_or_default().to_string(),
             client_model_pinned: client_model.is_some(),
             include_usage,
             tool_calls: Vec::new(),
-            input_tokens: 0,
-            cache_read_tokens: None,
+            start_usage: json!({}),
             started: false,
             finished: false,
         }
@@ -146,6 +148,7 @@ impl ChatSseTranslator {
         let mut chunk = json!({
             "id": self.completion_id,
             "object": "chat.completion.chunk",
+            "created": self.created,
             "model": self.model,
             "choices": [{
                 "index": 0,
@@ -168,15 +171,8 @@ impl ChatSseTranslator {
         {
             self.model = model.to_string();
         }
-        if let Some(usage) = message.and_then(|m| m.get("usage")) {
-            self.input_tokens = usage
-                .get("input_tokens")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0) as i32;
-            self.cache_read_tokens = usage
-                .get("cache_read_input_tokens")
-                .and_then(|v| v.as_i64())
-                .map(|v| v as i32);
+        if let Some(usage) = message.and_then(|m| m.get("usage")).filter(|u| u.is_object()) {
+            self.start_usage = usage.clone();
         }
         if !self.started {
             self.started = true;
@@ -310,19 +306,15 @@ impl ChatSseTranslator {
                 .pointer("/usage/output_tokens")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            let mut usage = json!({
-                "prompt_tokens": self.input_tokens,
-                "completion_tokens": output_tokens,
-                "total_tokens": self.input_tokens as i64 + output_tokens
-            });
-            if let Some(cached) = self.cache_read_tokens {
-                usage["prompt_tokens_details"] = json!({"cached_tokens": cached});
-            }
+            let mut anthropic_usage = self.start_usage.clone();
+            anthropic_usage["output_tokens"] = json!(output_tokens);
+            let usage = build_usage(Some(&anthropic_usage));
             // A trailing usage-only chunk: empty choices, matching OpenAI's own
             // `stream_options.include_usage` behaviour.
             let chunk = json!({
                 "id": self.completion_id,
                 "object": "chat.completion.chunk",
+                "created": self.created,
                 "model": self.model,
                 "choices": [],
                 "usage": usage
@@ -517,7 +509,9 @@ mod tests {
         let mut all = Vec::new();
         all.extend(t.feed(&sse(
             "message_start",
-            json!({"type": "message_start", "message": {"usage": {"input_tokens": 10}}}),
+            json!({"type": "message_start", "message": {"usage": {
+                "input_tokens": 10, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2
+            }}}),
         )));
         all.extend(t.feed(&sse(
             "message_delta",
@@ -526,9 +520,11 @@ mod tests {
 
         let chunks = parsed_chunks(&all);
         let usage_chunk = chunks.iter().find(|c| c.get("usage").is_some()).unwrap();
-        assert_eq!(usage_chunk["usage"]["prompt_tokens"], 10);
+        assert_eq!(usage_chunk["usage"]["prompt_tokens"], 15);
+        assert_eq!(usage_chunk["usage"]["prompt_tokens_details"]["cached_tokens"], 3);
         assert_eq!(usage_chunk["usage"]["completion_tokens"], 5);
-        assert_eq!(usage_chunk["usage"]["total_tokens"], 15);
+        assert_eq!(usage_chunk["usage"]["total_tokens"], 20);
+        assert!(chunks.iter().all(|c| c["created"].as_i64().unwrap() > 0));
     }
 
     #[test]
@@ -584,6 +580,7 @@ mod tests {
         let fixture = include_str!("testdata/anthropic_stream.sse");
 
         let mut t = ChatSseTranslator::new(true, None);
+        t.created = 0; // wall clock; pinned so the baseline is stable
         let mut actual = Vec::new();
         for byte in fixture.as_bytes() {
             actual.extend(t.feed(&[*byte]));
@@ -608,6 +605,7 @@ mod tests {
         let fixture = include_str!("testdata/anthropic_stream_truncated.sse");
 
         let mut t = ChatSseTranslator::new(true, None);
+        t.created = 0; // wall clock; pinned so the baseline is stable
         let mut actual = Vec::new();
         for byte in fixture.as_bytes() {
             actual.extend(t.feed(&[*byte]));

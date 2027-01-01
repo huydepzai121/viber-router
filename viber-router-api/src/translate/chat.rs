@@ -541,6 +541,7 @@ pub fn anthropic_to_response(
     json!({
         "id": anthropic.get("id").and_then(|i| i.as_str()).unwrap_or(""),
         "object": "chat.completion",
+        "created": chrono::Utc::now().timestamp(),
         "model": client_model.or_else(|| anthropic.get("model").and_then(|m| m.as_str())).unwrap_or(""),
         "choices": [{
             "index": 0,
@@ -552,16 +553,23 @@ pub fn anthropic_to_response(
 }
 
 /// Build a Chat Completions `usage` object from an Anthropic `usage` object.
+///
+/// Anthropic's `input_tokens` excludes cache reads and writes, while OpenAI's
+/// `prompt_tokens` is the whole prompt with `cached_tokens` a subset of it, so
+/// the three Anthropic counts are summed here.
 pub(crate) fn build_usage(usage: Option<&Value>) -> Value {
-    let usage = usage.cloned().unwrap_or(json!({}));
-    let input = usage.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
-    let output = usage.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+    let count = |field: &str| usage.and_then(|u| u.get(field)).and_then(|v| v.as_i64());
+    let cache_read = count("cache_read_input_tokens");
+    let prompt = count("input_tokens").unwrap_or(0)
+        + cache_read.unwrap_or(0)
+        + count("cache_creation_input_tokens").unwrap_or(0);
+    let output = count("output_tokens").unwrap_or(0);
     let mut out = json!({
-        "prompt_tokens": input,
+        "prompt_tokens": prompt,
         "completion_tokens": output,
-        "total_tokens": input + output
+        "total_tokens": prompt + output
     });
-    if let Some(cached) = usage.get("cache_read_input_tokens").and_then(|v| v.as_i64()) {
+    if let Some(cached) = cache_read {
         out["prompt_tokens_details"] = json!({"cached_tokens": cached});
     }
     out
@@ -1142,14 +1150,21 @@ mod tests {
     }
 
     #[test]
-    fn usage_maps_with_cache_read() {
+    fn response_carries_created_timestamp() {
+        let out = anthropic_to_response(&json!({"content": []}), None, None);
+        assert!(out["created"].as_i64().unwrap() > 0);
+    }
+
+    #[test]
+    fn usage_prompt_tokens_include_cache_reads_and_writes() {
         let usage = build_usage(Some(&json!({
-            "input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 3
+            "input_tokens": 10, "output_tokens": 5,
+            "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2
         })));
         assert_eq!(
             usage,
             json!({
-                "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+                "prompt_tokens": 15, "completion_tokens": 5, "total_tokens": 20,
                 "prompt_tokens_details": {"cached_tokens": 3}
             })
         );
