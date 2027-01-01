@@ -547,6 +547,8 @@
                 <q-td class="text-weight-bold">Total</q-td>
                 <q-td class="text-right text-weight-bold">{{ formatCompact(usageTotals.input) }}</q-td>
                 <q-td class="text-right text-weight-bold">{{ formatCompact(usageTotals.output) }}</q-td>
+                <q-td class="text-right text-weight-bold">{{ formatCompact(usageTotals.cacheWrite) }}</q-td>
+                <q-td class="text-right text-weight-bold">{{ formatCompact(usageTotals.cacheRead) }}</q-td>
                 <q-td class="text-right text-weight-bold">{{ formatCompact(usageTotals.requests) }}</q-td>
                 <q-td class="text-right text-weight-bold">${{ usageTotals.cost.toFixed(4) }}</q-td>
               </q-tr>
@@ -717,6 +719,8 @@
                 <div class="row q-col-gutter-x-md text-caption" style="color: var(--vr-text-secondary)">
                   <div class="col-6">Input: <span :style="row.model === null ? '' : 'color: var(--vr-text-primary)'">{{ formatCompact(row.input) }}</span></div>
                   <div class="col-6">Output: <span :style="row.model === null ? '' : 'color: var(--vr-text-primary)'">{{ formatCompact(row.output) }}</span></div>
+                  <div class="col-6">Cache Write: <span :style="row.model === null ? '' : 'color: var(--vr-text-primary)'">{{ formatCompact(row.cacheWrite) }}</span></div>
+                  <div class="col-6">Cache Read: <span :style="row.model === null ? '' : 'color: var(--vr-text-primary)'">{{ formatCompact(row.cacheRead) }}</span></div>
                   <div class="col-6">Requests: <span :style="row.model === null ? '' : 'color: var(--vr-text-primary)'">{{ formatCompact(row.requests) }}</span></div>
                   <div class="col-6">Cost: <span :style="row.model === null ? '' : 'color: var(--vr-text-primary)'">${{ row.cost.toFixed(4) }}</span></div>
                 </div>
@@ -916,8 +920,10 @@ function toggleDark() {
 
 interface ModelUsage {
   model: string | null;
-  effective_input_tokens: number;
+  total_input_tokens: number;
   total_output_tokens: number;
+  total_cache_creation_tokens: number;
+  total_cache_read_tokens: number;
   request_count: number;
   cost_usd: number | null;
 }
@@ -1034,6 +1040,8 @@ interface MeterDeltaRow {
   model: string | null;
   input: number;
   output: number;
+  cacheWrite: number;
+  cacheRead: number;
   requests: number;
   cost: number;
 }
@@ -1272,21 +1280,31 @@ async function stopMeter() {
       const snap = snapshot.find((s) => s.model === row.model);
       return {
         model: row.model,
-        input: row.effective_input_tokens - (snap?.effective_input_tokens ?? 0),
+        input: row.total_input_tokens - (snap?.total_input_tokens ?? 0),
         output: row.total_output_tokens - (snap?.total_output_tokens ?? 0),
+        cacheWrite: row.total_cache_creation_tokens - (snap?.total_cache_creation_tokens ?? 0),
+        cacheRead: row.total_cache_read_tokens - (snap?.total_cache_read_tokens ?? 0),
         requests: row.request_count - (snap?.request_count ?? 0),
         cost: (row.cost_usd ?? 0) - (snap?.cost_usd ?? 0),
       };
     });
     // Filter out models with no usage
     const filtered = allRows.filter(
-      (r) => r.input !== 0 || r.output !== 0 || r.requests !== 0 || r.cost !== 0,
+      (r) =>
+        r.input !== 0 ||
+        r.output !== 0 ||
+        r.cacheWrite !== 0 ||
+        r.cacheRead !== 0 ||
+        r.requests !== 0 ||
+        r.cost !== 0,
     );
     // Total row
     filtered.push({
       model: null,
       input: filtered.reduce((acc, r) => acc + r.input, 0),
       output: filtered.reduce((acc, r) => acc + r.output, 0),
+      cacheWrite: filtered.reduce((acc, r) => acc + r.cacheWrite, 0),
+      cacheRead: filtered.reduce((acc, r) => acc + r.cacheRead, 0),
       requests: filtered.reduce((acc, r) => acc + r.requests, 0),
       cost: filtered.reduce((acc, r) => acc + r.cost, 0),
     });
@@ -1487,8 +1505,10 @@ const formatCompact = (v: number) =>
 
 const usageColumns = [
   { name: 'model', label: 'Model', field: 'model', align: 'left' as const, format: (v: string | null) => v || '\u2014' },
-  { name: 'input', label: 'Input', field: 'effective_input_tokens', align: 'right' as const, format: formatCompact },
+  { name: 'input', label: 'Input', field: 'total_input_tokens', align: 'right' as const, format: formatCompact },
   { name: 'output', label: 'Output', field: 'total_output_tokens', align: 'right' as const, format: formatCompact },
+  { name: 'cache_creation', label: 'Cache Write', field: 'total_cache_creation_tokens', align: 'right' as const, format: formatCompact },
+  { name: 'cache_read', label: 'Cache Read', field: 'total_cache_read_tokens', align: 'right' as const, format: formatCompact },
   { name: 'requests', label: 'Requests', field: 'request_count', align: 'right' as const, format: formatCompact },
   { name: 'cost', label: 'Cost ($)', field: 'cost_usd', align: 'right' as const, format: (v: number | null) => v != null ? `$${v.toFixed(4)}` : '\u2014' },
 ];
@@ -1497,13 +1517,15 @@ const usageTotals = computed(() => {
   const rows = data.value?.usage ?? [];
   return rows.reduce(
     (acc, r) => {
-      acc.input += r.effective_input_tokens ?? 0;
+      acc.input += r.total_input_tokens ?? 0;
       acc.output += r.total_output_tokens ?? 0;
+      acc.cacheWrite += r.total_cache_creation_tokens ?? 0;
+      acc.cacheRead += r.total_cache_read_tokens ?? 0;
       acc.requests += r.request_count ?? 0;
       acc.cost += r.cost_usd ?? 0;
       return acc;
     },
-    { input: 0, output: 0, requests: 0, cost: 0 },
+    { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, requests: 0, cost: 0 },
   );
 });
 
@@ -1956,7 +1978,7 @@ onUnmounted(() => {
   -webkit-overflow-scrolling: touch;
 }
 .usage-table-wrap :deep(.q-table) {
-  min-width: 520px;
+  min-width: 680px;
 }
 
 .usage-header {
