@@ -17,9 +17,20 @@ mod proxy;
 mod public;
 
 use crate::log_buffer::ProxyLogEntry;
+use crate::models::Model;
 use crate::ttft_buffer::TtftLogEntry;
 use crate::uptime_buffer::UptimeCheckEntry;
 use crate::usage_buffer::TokenUsageEntry;
+
+/// Prices (USD per 1M tokens) for requests whose prompt exceeds `threshold_tokens`.
+#[derive(Debug, Clone)]
+pub struct LongContextPricing {
+    pub threshold_tokens: i32,
+    pub input_1m_usd: f64,
+    pub output_1m_usd: f64,
+    pub cache_write_1m_usd: f64,
+    pub cache_read_1m_usd: f64,
+}
 
 #[derive(Debug, Clone)]
 pub struct ModelPricing {
@@ -27,6 +38,37 @@ pub struct ModelPricing {
     pub output_1m_usd: f64,
     pub cache_write_1m_usd: f64,
     pub cache_read_1m_usd: f64,
+    pub long_context: Option<LongContextPricing>,
+}
+
+impl ModelPricing {
+    /// Returns `None` unless the model has both base input and output prices.
+    /// Unset long-context prices fall back to the matching base price.
+    fn from_model(m: &Model) -> Option<Self> {
+        let input_1m_usd = m.input_1m_usd?;
+        let output_1m_usd = m.output_1m_usd?;
+        let cache_write_1m_usd = m.cache_write_1m_usd.unwrap_or(0.0);
+        let cache_read_1m_usd = m.cache_read_1m_usd.unwrap_or(0.0);
+        Some(Self {
+            input_1m_usd,
+            output_1m_usd,
+            cache_write_1m_usd,
+            cache_read_1m_usd,
+            long_context: m
+                .long_context_threshold_tokens
+                .map(|threshold_tokens| LongContextPricing {
+                    threshold_tokens,
+                    input_1m_usd: m.long_context_input_1m_usd.unwrap_or(input_1m_usd),
+                    output_1m_usd: m.long_context_output_1m_usd.unwrap_or(output_1m_usd),
+                    cache_write_1m_usd: m
+                        .long_context_cache_write_1m_usd
+                        .unwrap_or(cache_write_1m_usd),
+                    cache_read_1m_usd: m
+                        .long_context_cache_read_1m_usd
+                        .unwrap_or(cache_read_1m_usd),
+                }),
+        })
+    }
 }
 
 pub type PricingCache = Arc<RwLock<HashMap<String, ModelPricing>>>;
@@ -47,28 +89,16 @@ pub struct AppState {
 }
 
 pub async fn refresh_pricing_cache(db: &PgPool, cache: &PricingCache) {
-    let rows = sqlx::query_as::<_, (String, Option<f64>, Option<f64>, Option<f64>, Option<f64>)>(
-        "SELECT name, input_1m_usd, output_1m_usd, cache_write_1m_usd, cache_read_1m_usd FROM models",
-    )
-    .fetch_all(db)
-    .await;
+    let rows = sqlx::query_as::<_, Model>("SELECT * FROM models")
+        .fetch_all(db)
+        .await;
 
     match rows {
         Ok(models) => {
-            let mut map = HashMap::new();
-            for (name, input, output, cache_write, cache_read) in models {
-                if let (Some(i), Some(o)) = (input, output) {
-                    map.insert(
-                        name,
-                        ModelPricing {
-                            input_1m_usd: i,
-                            output_1m_usd: o,
-                            cache_write_1m_usd: cache_write.unwrap_or(0.0),
-                            cache_read_1m_usd: cache_read.unwrap_or(0.0),
-                        },
-                    );
-                }
-            }
+            let map = models
+                .into_iter()
+                .filter_map(|m| ModelPricing::from_model(&m).map(|p| (m.name, p)))
+                .collect();
             *cache.write().await = map;
             tracing::debug!("Refreshed pricing cache");
         }

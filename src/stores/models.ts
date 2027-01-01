@@ -21,6 +21,11 @@ export const useModelsStore = defineStore('models', () => {
     output_1m_usd?: number | null;
     cache_write_1m_usd?: number | null;
     cache_read_1m_usd?: number | null;
+    long_context_threshold_tokens?: number | null;
+    long_context_input_1m_usd?: number | null;
+    long_context_output_1m_usd?: number | null;
+    long_context_cache_write_1m_usd?: number | null;
+    long_context_cache_read_1m_usd?: number | null;
   }) {
     const { data } = await api.post<Model>('/api/admin/models', input);
     return data;
@@ -34,6 +39,11 @@ export const useModelsStore = defineStore('models', () => {
       output_1m_usd?: number | null;
       cache_write_1m_usd?: number | null;
       cache_read_1m_usd?: number | null;
+      long_context_threshold_tokens?: number | null;
+      long_context_input_1m_usd?: number | null;
+      long_context_output_1m_usd?: number | null;
+      long_context_cache_write_1m_usd?: number | null;
+      long_context_cache_read_1m_usd?: number | null;
     },
   ) {
     const { data } = await api.put<Model>(`/api/admin/models/${id}`, input);

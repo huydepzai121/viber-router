@@ -22,6 +22,11 @@ export interface Model {
   output_1m_usd: number | null;
   cache_write_1m_usd: number | null;
   cache_read_1m_usd: number | null;
+  long_context_threshold_tokens: number | null;
+  long_context_input_1m_usd: number | null;
+  long_context_output_1m_usd: number | null;
+  long_context_cache_write_1m_usd: number | null;
+  long_context_cache_read_1m_usd: number | null;
   created_at: string;
 }
 
@@ -57,6 +62,8 @@ export interface GroupServerDetail {
   retry_count: number | null;
   retry_delay_seconds: number | null;
   custom_headers: Record<string, string> | null;
+  /** Cap on a non-streaming upstream call before failing over. null disables it. */
+  non_stream_timeout_ms: number | null;
 }
 
 export interface GroupWithServers extends Group {
@@ -75,22 +82,40 @@ export interface CircuitStatus {
   server_id: string;
   model: string;
   remaining_seconds: number;
+  state: 'open' | 'half_open';
 }
 
 export interface TtftDataPoint {
   created_at: string;
+  /** Time to first token. Only set for streaming responses. */
   ttft_ms: number | null;
+  /** End-to-end upstream time. Only set for non-streaming responses. */
+  total_ms: number | null;
   timed_out: boolean;
+  is_streaming: boolean;
 }
 
 export interface ServerTtftStats {
   server_id: string;
   server_name: string;
+  /**
+   * "group_server" | "bonus" | "user_endpoint". The two waterfall sources share a nil
+   * server_id, so rows must be keyed on `server_id + source`, never server_id alone.
+   */
+  source: string;
+  /** Streaming-only time-to-first-token stats. */
   avg_ttft_ms: number | null;
   p50_ttft_ms: number | null;
   p95_ttft_ms: number | null;
+  /** Non-streaming end-to-end stats, never mixed with the TTFT numbers. */
+  avg_total_ms: number | null;
+  p50_total_ms: number | null;
+  p95_total_ms: number | null;
   timeout_count: number;
   total_count: number;
+  stream_count: number;
+  non_stream_count: number;
+  non_stream_timeout_count: number;
   data_points: TtftDataPoint[];
 }
 
@@ -254,6 +279,7 @@ export const useGroupsStore = defineStore('groups', () => {
       retry_status_codes?: number[] | null;
       retry_count?: number | null;
       retry_delay_seconds?: number | null;
+      non_stream_timeout_ms?: number | null;
     },
   ) {
     await api.put(`/api/admin/groups/${groupId}/servers/${serverId}`, input);
@@ -261,6 +287,18 @@ export const useGroupsStore = defineStore('groups', () => {
 
   async function removeServer(groupId: string, serverId: string) {
     await api.delete(`/api/admin/groups/${groupId}/servers/${serverId}`);
+  }
+
+  async function pingServer(groupId: string, serverId: string, model: string) {
+    const { data } = await api.post<{
+      ok: boolean;
+      status: number;
+      ttft_ms: number | null;
+      model: string;
+      mapped_model: string;
+      error: string | null;
+    }>(`/api/admin/groups/${groupId}/servers/${serverId}/ping`, { model });
+    return data;
   }
 
   async function reorderServers(groupId: string, serverIds: string[]) {
@@ -443,7 +481,7 @@ export const useGroupsStore = defineStore('groups', () => {
     groups, total, totalPages, loading,
     fetchGroups, getGroup, createGroup, updateGroup, deleteGroup, regenerateKey,
     bulkActivate, bulkDeactivate, bulkDelete, bulkAssignServer,
-    assignServer, updateAssignment, removeServer, reorderServers,
+    assignServer, updateAssignment, removeServer, pingServer, reorderServers,
     fetchTtftStats, fetchCircuitStatus, fetchTokenUsageStats, fetchTokenUsageByKey,
     fetchGroupKeys, createGroupKey, updateGroupKey, regenerateGroupKey, deleteGroupKey, bulkCreateGroupKeys, fetchKeyUsage,
     fetchGroupAllowedModels, addGroupAllowedModel, removeGroupAllowedModel,

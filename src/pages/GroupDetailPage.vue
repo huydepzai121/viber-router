@@ -110,8 +110,13 @@
                         #{{ s.short_id }}
                         <q-btn flat dense size="xs" icon="content_copy" class="q-ml-xs" @click.stop="copyShortId(s.short_id)" />
                       </q-badge>
-                      <q-badge v-for="cs in getCircuitStatuses(s.server_id)" :key="`${cs.server_id}:${cs.model}`" color="negative" class="q-ml-sm">
-                        Circuit Open [{{ formatCircuitModel(cs.model) }}] ({{ formatCircuitRemaining(cs.remaining_seconds) }})
+                      <q-badge v-for="cs in getCircuitStatuses(s.server_id)" :key="`${cs.server_id}:${cs.model}`" :color="cs.state === 'half_open' ? 'warning' : 'negative'" class="q-ml-sm">
+                        <template v-if="cs.state === 'half_open'">
+                          Circuit Probing [{{ formatCircuitModel(cs.model) }}]
+                        </template>
+                        <template v-else>
+                          Circuit Open [{{ formatCircuitModel(cs.model) }}] ({{ formatCircuitRemaining(cs.remaining_seconds) }})
+                        </template>
                       </q-badge>
                       <q-badge v-if="s.max_requests != null && s.rate_window_seconds != null" outline color="purple" class="q-ml-sm" :aria-label="`Rate limit: ${s.max_requests} requests per ${s.rate_window_seconds} seconds`">
                         {{ s.max_requests }}/{{ s.rate_window_seconds }}s
@@ -143,6 +148,15 @@
                       >
                         retry x{{ s.retry_count }}
                       </q-badge>
+                      <q-badge
+                        v-if="s.non_stream_timeout_ms != null"
+                        outline
+                        color="teal"
+                        class="q-ml-sm"
+                        :aria-label="`Non-streaming timeout: ${s.non_stream_timeout_ms}ms`"
+                      >
+                        ns {{ s.non_stream_timeout_ms }}ms
+                      </q-badge>
                     </q-item-label>
                     <q-item-label caption>
                       <template v-if="serversStore.isProtected(s.server_id) && !serversStore.isUnlocked(s.server_id)">
@@ -150,6 +164,25 @@
                       </template>
                       <template v-else>{{ s.base_url }}</template>
                     </q-item-label>
+                    <div class="q-mt-xs">
+                      <template v-if="s.supported_models?.length">
+                        <q-chip
+                          v-for="m in s.supported_models"
+                          :key="m"
+                          dense
+                          size="sm"
+                          color="primary"
+                          text-color="white"
+                          removable
+                          :disable="removingSupportedModel === `${s.server_id}:${m}`"
+                          :aria-label="`Remove supported model ${m} from ${s.server_name}`"
+                          @remove="onRemoveSupportedModel(s, m)"
+                        >
+                          {{ m }}
+                        </q-chip>
+                      </template>
+                      <q-chip v-else dense size="sm" outline color="grey">All models</q-chip>
+                    </div>
                     <div v-if="uptimeData[s.server_id]?.length" class="q-mt-xs">
                       <UptimeBars :buckets="uptimeData[s.server_id] ?? []" />
                     </div>
@@ -186,6 +219,7 @@
                         @click.stop="unlockDialog(s.server_id)"
                       />
                       <q-btn flat dense icon="edit" :aria-label="`Edit server ${s.server_name}`" @click="openEditServer(s)" />
+                      <q-btn flat dense icon="network_ping" :aria-label="`Ping server ${s.server_name}`" @click="openPingDialog(s)" />
                       <q-btn flat dense icon="tune" :aria-label="`Edit model mappings for ${s.server_name}`" @click="editMappings(s)" />
                       <q-btn flat dense icon="replay" :aria-label="`Edit retry config for ${s.server_name}`" @click="openRetryDialog(s)" />
                       <q-btn flat dense icon="delete" color="negative" :aria-label="`Remove server ${s.server_name}`" @click="onRemoveServer(s)" />
@@ -953,6 +987,16 @@
         </q-card>
       </q-dialog>
 
+      <ServerPingDialog
+        v-model="showPing"
+        :server-name="pingTarget?.server_name ?? ''"
+        :models="pingModels"
+        :results="pingResults"
+        :pinging-all="pingingAll"
+        @ping="pingOne"
+        @ping-all="pingAll"
+      />
+
       <q-dialog v-model="showEditServer">
         <q-card style="width: 400px">
           <q-card-section><div class="text-h6">Edit Server</div></q-card-section>
@@ -1104,8 +1148,10 @@
               multiple
               use-chips
               use-input
+              input-debounce="200"
               new-value-mode="add-unique"
               class="q-mb-sm"
+              @filter="onEditServerModelFilter"
             />
             <div class="text-subtitle2 q-mt-md q-mb-xs">Active Hours</div>
             <div class="text-caption text-grey q-mb-sm">
@@ -1333,7 +1379,7 @@
 
       <q-dialog v-model="showRetryDialog">
         <q-card style="width: 420px">
-          <q-card-section><div class="text-h6">Retry Config — {{ retryEditServer?.server_name }}</div></q-card-section>
+          <q-card-section><div class="text-h6">Retry &amp; Timeout — {{ retryEditServer?.server_name }}</div></q-card-section>
           <q-card-section class="q-gutter-sm">
             <q-input
               v-model="retryForm.retry_status_codes_str"
@@ -1368,6 +1414,19 @@
               @clear="retryForm.retry_delay_seconds = null"
             />
             <div class="text-caption text-grey">Leave all fields empty to disable retry for this server.</div>
+            <q-separator class="q-my-sm" />
+            <q-input
+              v-model.number="retryForm.non_stream_timeout_ms"
+              label="Non-streaming Timeout (ms, empty = disabled)"
+              outlined
+              dense
+              type="number"
+              :min="1"
+              placeholder="60000"
+              clearable
+              hint="Fail over to the next server if a non-streaming /v1/messages call takes longer"
+              @clear="retryForm.non_stream_timeout_ms = null"
+            />
           </q-card-section>
           <q-card-actions align="right">
             <q-btn flat label="Cancel" v-close-popup />
@@ -1412,8 +1471,8 @@
       <q-dialog v-model="showEditBonusHeadersDialog" persistent>
         <q-card style="width: 520px; max-width: 90vw">
           <q-card-section>
-            <div class="text-h6">Edit Bonus Headers</div>
-            <div class="text-caption text-grey">Quota URL/headers (used for quota check) and custom headers (forwarded to upstream).</div>
+            <div class="text-h6">Edit Bonus Config</div>
+            <div class="text-caption text-grey">Quota URL/headers (used for quota check), custom headers (forwarded to upstream), and the non-streaming timeout.</div>
           </q-card-section>
           <q-card-section class="q-gutter-sm">
             <q-input
@@ -1422,6 +1481,17 @@
               outlined
               dense
               placeholder="https://example.com/quota"
+            />
+            <q-input
+              v-model.number="editBonusHeadersForm.bonus_non_stream_timeout_ms"
+              label="Non-streaming Timeout (ms, empty = use global default)"
+              outlined
+              dense
+              type="number"
+              :min="1"
+              clearable
+              hint="Move to the next bonus server if a non-streaming call takes longer"
+              @clear="editBonusHeadersForm.bonus_non_stream_timeout_ms = null"
             />
             <div>
               <div class="text-subtitle2 q-mb-xs">Quota Headers</div>
@@ -1546,8 +1616,10 @@ import { subKeyUsageColumns as subKeyUsageColumnsDef } from 'src/utils/subKeyUsa
 import SubKeyUsage from 'components/SubKeyUsage.vue';
 import TtftChart from 'components/TtftChart.vue';
 import UptimeBars from 'components/UptimeBars.vue';
+import ServerPingDialog from 'components/ServerPingDialog.vue';
 import type { Bucket } from 'components/UptimeBars.vue';
 import { getSubTypeLabel } from 'src/composables/useSubscriptionType';
+import { pingModelOptions, type PingModelOption, type PingRowStatus } from 'src/utils/pingModels';
 
 const $q = useQuasar();
 const route = useRoute();
@@ -1576,6 +1648,13 @@ const addServerOptions = computed(() => [
 const showMappings = ref(false);
 const editingMapping = ref<GroupServerDetail | null>(null);
 const mappingEntries = ref<{ from: string; to: string }[]>([]);
+
+const showPing = ref(false);
+const pingTarget = ref<GroupServerDetail | null>(null);
+const pingModels = ref<PingModelOption[]>([]);
+const pingResults = ref<Record<string, PingRowStatus>>({});
+const pingingAll = ref(false);
+const pingCatalog = ref<string[]>([]);
 
 const showEditServer = ref(false);
 const editServerId = ref('');
@@ -1756,6 +1835,8 @@ interface KeySubscription {
   bonus_allowed_models?: string[] | null;
   bonus_custom_headers: Record<string, string> | null;
   sort_order: number;
+  /** Per-bonus non-streaming timeout; null defers to the global default. */
+  bonus_non_stream_timeout_ms: number | null;
 }
 interface SubscriptionPlan {
   id: string;
@@ -1795,7 +1876,10 @@ const addBonusLoading = ref(false);
 const showEditBonusHeadersDialog = ref(false);
 const editBonusHeadersKeyId = ref('');
 const editBonusHeadersSubId = ref('');
-const editBonusHeadersForm = ref({ bonus_quota_url: '' });
+const editBonusHeadersForm = ref({
+  bonus_quota_url: '',
+  bonus_non_stream_timeout_ms: null as number | null,
+});
 const editBonusQuotaHeaders = ref<{ name: string; value: string }[]>([]);
 const editBonusCustomHeaders = ref<{ name: string; value: string }[]>([]);
 const editBonusHeadersLoading = ref(false);
@@ -1851,6 +1935,7 @@ const retryForm = ref({
   retry_status_codes_str: '',
   retry_count: null as number | null,
   retry_delay_seconds: null as number | null,
+  non_stream_timeout_ms: null as number | null,
 });
 
 // Uptime state
@@ -2587,6 +2672,22 @@ async function toggleServerEnabled(s: GroupServerDetail) {
   }
 }
 
+const removingSupportedModel = ref('');
+
+async function onRemoveSupportedModel(s: GroupServerDetail, model: string) {
+  if (!group.value) return;
+  removingSupportedModel.value = `${s.server_id}:${model}`;
+  try {
+    const updated = (s.supported_models || []).filter((m) => m !== model);
+    await groupsStore.updateAssignment(group.value.id, s.server_id, { supported_models: updated });
+    await loadGroup();
+  } catch {
+    $q.notify({ type: 'negative', message: `Failed to remove model "${model}"` });
+  } finally {
+    removingSupportedModel.value = '';
+  }
+}
+
 function editMappings(s: GroupServerDetail) {
   editingMapping.value = s;
   const m = s.model_mappings || {};
@@ -2603,6 +2704,64 @@ async function saveMappings() {
   await groupsStore.updateAssignment(group.value.id, editingMapping.value.server_id, { model_mappings: mappings });
   showMappings.value = false;
   loadGroup();
+}
+
+async function ensurePingCatalog() {
+  if (pingCatalog.value.length) return;
+  try {
+    const result = await modelsStore.fetchModels({ limit: 100 });
+    pingCatalog.value = result.data.map((m) => m.name);
+  } catch {
+    pingCatalog.value = [];
+  }
+}
+
+async function openPingDialog(s: GroupServerDetail) {
+  pingTarget.value = s;
+  pingResults.value = {};
+  pingingAll.value = false;
+  await ensurePingCatalog();
+  pingModels.value = pingModelOptions({
+    supportedModels: s.supported_models || [],
+    allowedModels: allowedModels.value.map((m) => m.name),
+    allModels: pingCatalog.value,
+    mappings: s.model_mappings || {},
+  });
+  showPing.value = true;
+}
+
+async function pingOne(model: string) {
+  if (!group.value || !pingTarget.value) return;
+  pingResults.value = { ...pingResults.value, [model]: { state: 'pending' } };
+  try {
+    const result = await groupsStore.pingServer(group.value.id, pingTarget.value.server_id, model);
+    pingResults.value = {
+      ...pingResults.value,
+      [model]: result.ok
+        ? {
+            state: 'ok',
+            ttftMs: result.ttft_ms ?? 0,
+            model: result.model,
+            mappedModel: result.mapped_model,
+          }
+        : { state: 'error', status: result.status, error: result.error },
+    };
+  } catch (e: unknown) {
+    const msg =
+      (e as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Ping failed';
+    pingResults.value = {
+      ...pingResults.value,
+      [model]: { state: 'error', status: 0, error: msg },
+    };
+  }
+}
+
+async function pingAll() {
+  pingingAll.value = true;
+  for (const m of pingModels.value) {
+    await pingOne(m.name);
+  }
+  pingingAll.value = false;
 }
 
 async function unlockDialog(serverId: string): Promise<void> {
@@ -2702,13 +2861,21 @@ function doOpenEditServer(s: GroupServerDetail) {
     end: s.active_hours_end ?? '',
   };
   filteredTimezoneOptions.value = IANA_TIMEZONE_LIST;
-  // Load model names for the multi-select
-  modelsStore.fetchModels({ limit: 200 }).then((result) => {
-    editServerModelOptions.value = result.data.map((m) => m.name);
-  }).catch(() => {
-    editServerModelOptions.value = [];
-  });
   showEditServer.value = true;
+}
+
+function onEditServerModelFilter(val: string, update: (fn: () => void) => void) {
+  const params: { limit: number; search?: string } = { limit: 100 };
+  if (val) params.search = val;
+  modelsStore.fetchModels(params).then((result) => {
+    update(() => {
+      editServerModelOptions.value = result.data.map((m) => m.name);
+    });
+  }).catch(() => {
+    update(() => {
+      editServerModelOptions.value = [];
+    });
+  });
 }
 
 async function onSaveEditServer() {
@@ -3045,7 +3212,10 @@ function onOpenEditBonusHeaders(keyId: string, sub: KeySubscription) {
   if (!keyId || sub.sub_type !== 'bonus') return;
   editBonusHeadersKeyId.value = keyId;
   editBonusHeadersSubId.value = sub.id;
-  editBonusHeadersForm.value = { bonus_quota_url: sub.bonus_quota_url ?? '' };
+  editBonusHeadersForm.value = {
+    bonus_quota_url: sub.bonus_quota_url ?? '',
+    bonus_non_stream_timeout_ms: sub.bonus_non_stream_timeout_ms ?? null,
+  };
   editBonusQuotaHeaders.value = sub.bonus_quota_headers
     ? Object.entries(sub.bonus_quota_headers).map(([name, value]) => ({ name, value }))
     : [];
@@ -3073,13 +3243,17 @@ async function onSaveBonusHeaders() {
       `/api/admin/groups/${groupId}/keys/${keyId}/subscriptions/${subId}/bonus-custom-headers`,
       { bonus_custom_headers: headersToRecord(editBonusCustomHeaders.value) },
     );
+    await api.put(
+      `/api/admin/groups/${groupId}/keys/${keyId}/subscriptions/${subId}/bonus-non-stream-timeout`,
+      { bonus_non_stream_timeout_ms: editBonusHeadersForm.value.bonus_non_stream_timeout_ms ?? null },
+    );
     showEditBonusHeadersDialog.value = false;
     editBonusHeadersKeyId.value = '';
     editBonusHeadersSubId.value = '';
     loadKeySubscriptions(keyId);
-    $q.notify({ type: 'positive', message: 'Bonus headers updated' });
+    $q.notify({ type: 'positive', message: 'Bonus config updated' });
   } catch (e: unknown) {
-    const msg = (e as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed to update bonus headers';
+    const msg = (e as { response?: { data?: { error?: string } } })?.response?.data?.error || 'Failed to update bonus config';
     $q.notify({ type: 'negative', message: msg });
   } finally {
     editBonusHeadersLoading.value = false;
@@ -3311,6 +3485,7 @@ function openRetryDialog(s: GroupServerDetail) {
     retry_status_codes_str: s.retry_status_codes != null ? s.retry_status_codes.join(',') : '',
     retry_count: s.retry_count,
     retry_delay_seconds: s.retry_delay_seconds,
+    non_stream_timeout_ms: s.non_stream_timeout_ms ?? null,
   };
   showRetryDialog.value = true;
 }
@@ -3318,18 +3493,29 @@ function openRetryDialog(s: GroupServerDetail) {
 async function saveRetryConfig() {
   if (!group.value || !retryEditServer.value) return;
 
-  const { retry_status_codes_str, retry_count, retry_delay_seconds } = retryForm.value;
+  const { retry_status_codes_str, retry_count, retry_delay_seconds, non_stream_timeout_ms } = retryForm.value;
   const hasStr = retry_status_codes_str.trim() !== '';
   const hasCount = retry_count !== null && retry_count !== undefined;
   const hasDelay = retry_delay_seconds !== null && retry_delay_seconds !== undefined;
   const filledCount = [hasStr, hasCount, hasDelay].filter(Boolean).length;
 
-  // Determine payload: all null (clear) or all set
-  let payload: { retry_status_codes: number[] | null; retry_count: number | null; retry_delay_seconds: number | null };
+  if (non_stream_timeout_ms !== null && non_stream_timeout_ms !== undefined && non_stream_timeout_ms < 1) {
+    $q.notify({ type: 'negative', message: 'non_stream_timeout_ms must be >= 1' });
+    return;
+  }
+
+  // Determine payload: all null (clear) or all set. The timeout is independent of
+  // the retry trio and always sent as-is.
+  let payload: {
+    retry_status_codes: number[] | null;
+    retry_count: number | null;
+    retry_delay_seconds: number | null;
+    non_stream_timeout_ms: number | null;
+  };
 
   if (filledCount === 0) {
     // Clear retry config
-    payload = { retry_status_codes: null, retry_count: null, retry_delay_seconds: null };
+    payload = { retry_status_codes: null, retry_count: null, retry_delay_seconds: null, non_stream_timeout_ms };
   } else if (filledCount === 3) {
     // Parse status codes
     const codes = retry_status_codes_str
@@ -3352,7 +3538,12 @@ async function saveRetryConfig() {
       $q.notify({ type: 'negative', message: 'retry_delay_seconds must be > 0' });
       return;
     }
-    payload = { retry_status_codes: codes, retry_count: retry_count as number, retry_delay_seconds: retry_delay_seconds as number };
+    payload = {
+      retry_status_codes: codes,
+      retry_count: retry_count as number,
+      retry_delay_seconds: retry_delay_seconds as number,
+      non_stream_timeout_ms,
+    };
   } else {
     $q.notify({ type: 'negative', message: 'All three retry fields must be filled or all left empty.' });
     return;
