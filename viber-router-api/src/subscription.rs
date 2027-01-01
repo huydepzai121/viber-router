@@ -651,14 +651,35 @@ pub fn calculate_cost(
     cache_read_tokens: Option<i32>,
     normalize_cache_read: bool,
 ) -> f64 {
-    let inp = (input_tokens as f64) * pricing.input_1m_usd * rate_input;
-    let out = (output_tokens as f64) * pricing.output_1m_usd * rate_output;
-    let cw =
-        (cache_creation_tokens.unwrap_or(0) as f64) * pricing.cache_write_1m_usd * rate_cache_write;
+    let cache_creation = cache_creation_tokens.unwrap_or(0);
+    let cache_read = cache_read_tokens.unwrap_or(0);
+
+    // The tier is chosen per request from the full prompt size, cached tokens included,
+    // and applies to every token of the request.
+    let prompt_tokens = i64::from(input_tokens) + i64::from(cache_creation) + i64::from(cache_read);
+    let (input_price, output_price, cache_write_price, cache_read_price) =
+        match &pricing.long_context {
+            Some(lc) if prompt_tokens > i64::from(lc.threshold_tokens) => (
+                lc.input_1m_usd,
+                lc.output_1m_usd,
+                lc.cache_write_1m_usd,
+                lc.cache_read_1m_usd,
+            ),
+            _ => (
+                pricing.input_1m_usd,
+                pricing.output_1m_usd,
+                pricing.cache_write_1m_usd,
+                pricing.cache_read_1m_usd,
+            ),
+        };
+
+    let inp = (input_tokens as f64) * input_price * rate_input;
+    let out = (output_tokens as f64) * output_price * rate_output;
+    let cw = (cache_creation as f64) * cache_write_price * rate_cache_write;
     let cr = if normalize_cache_read {
-        (cache_read_tokens.unwrap_or(0) as f64) * pricing.input_1m_usd * rate_input
+        (cache_read as f64) * input_price * rate_input
     } else {
-        (cache_read_tokens.unwrap_or(0) as f64) * pricing.cache_read_1m_usd * rate_cache_read
+        (cache_read as f64) * cache_read_price * rate_cache_read
     };
     (inp + out + cw + cr) / 1_000_000.0
 }
@@ -754,7 +775,7 @@ pub fn compute_rpm_window(rpm: f64) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::routes::ModelPricing;
+    use crate::routes::{LongContextPricing, ModelPricing};
 
     #[test]
     fn test_weekly_window_for_uses_configured_monday_boundary() {
@@ -794,12 +815,52 @@ mod tests {
     }
 
     #[test]
+    fn test_calculate_cost_long_context_tier() {
+        // Claude Haiku 5.5 published prices
+        let pricing = ModelPricing {
+            input_1m_usd: 0.10,
+            output_1m_usd: 0.50,
+            cache_write_1m_usd: 0.125,
+            cache_read_1m_usd: 0.01,
+            long_context: Some(LongContextPricing {
+                threshold_tokens: 100_000,
+                input_1m_usd: 0.50,
+                output_1m_usd: 2.50,
+                cache_write_1m_usd: 0.625,
+                cache_read_1m_usd: 0.05,
+            }),
+        };
+        let cost = |input, cw, cr, normalize| {
+            calculate_cost(
+                &pricing, 1.0, 1.0, 1.0, 1.0, input, 1000, cw, cr, normalize,
+            )
+        };
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-10, "{a} != {b}");
+
+        // Exactly at the threshold stays on base prices
+        close(cost(100_000, None, None, false), 0.01 + 0.0005);
+        // One token over moves the whole request, output included
+        close(cost(100_001, None, None, false), 0.0500005 + 0.0025);
+        // Cached tokens count towards the prompt size
+        close(
+            cost(1000, Some(10_000), Some(90_000), false),
+            0.0005 + 0.0025 + 0.00625 + 0.0045,
+        );
+        // normalize_cache_read bills cache reads at the tier's input price
+        close(
+            cost(1000, None, Some(100_000), true),
+            0.0005 + 0.0025 + 0.05,
+        );
+    }
+
+    #[test]
     fn test_calculate_cost_basic() {
         let pricing = ModelPricing {
             input_1m_usd: 3.0,
             output_1m_usd: 15.0,
             cache_write_1m_usd: 3.75,
             cache_read_1m_usd: 0.30,
+            long_context: None,
         };
         let cost = calculate_cost(
             &pricing, 1.0, 1.0, 1.0, 1.0, // rates = 1x
@@ -818,6 +879,7 @@ mod tests {
             output_1m_usd: 15.0,
             cache_write_1m_usd: 3.75,
             cache_read_1m_usd: 0.30,
+            long_context: None,
         };
         let cost = calculate_cost(
             &pricing,
@@ -842,6 +904,7 @@ mod tests {
             output_1m_usd: 15.0,
             cache_write_1m_usd: 3.75,
             cache_read_1m_usd: 0.30,
+            long_context: None,
         };
         let cost = calculate_cost(
             &pricing, 0.5, 2.0, 1.0, 1.0, // input at 50%, output at 200%
@@ -858,6 +921,7 @@ mod tests {
             output_1m_usd: 15.0,
             cache_write_1m_usd: 3.75,
             cache_read_1m_usd: 0.30,
+            long_context: None,
         };
         // With normalize_cache_read=true, cache_read uses input price instead
         let cost = calculate_cost(

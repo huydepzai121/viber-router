@@ -53,7 +53,9 @@ async fn list_models(
             .map_err(internal)?;
 
         let rows = sqlx::query_as::<_, Model>(
-            "SELECT id, name, input_1m_usd, output_1m_usd, cache_write_1m_usd, cache_read_1m_usd, created_at \
+            "SELECT id, name, input_1m_usd, output_1m_usd, cache_write_1m_usd, cache_read_1m_usd, \
+             long_context_threshold_tokens, long_context_input_1m_usd, long_context_output_1m_usd, \
+             long_context_cache_write_1m_usd, long_context_cache_read_1m_usd, created_at \
              FROM models WHERE name ILIKE $1 ORDER BY name LIMIT $2 OFFSET $3",
         )
         .bind(pattern)
@@ -71,7 +73,9 @@ async fn list_models(
             .map_err(internal)?;
 
         let rows = sqlx::query_as::<_, Model>(
-            "SELECT id, name, input_1m_usd, output_1m_usd, cache_write_1m_usd, cache_read_1m_usd, created_at \
+            "SELECT id, name, input_1m_usd, output_1m_usd, cache_write_1m_usd, cache_read_1m_usd, \
+             long_context_threshold_tokens, long_context_input_1m_usd, long_context_output_1m_usd, \
+             long_context_cache_write_1m_usd, long_context_cache_read_1m_usd, created_at \
              FROM models ORDER BY name LIMIT $1 OFFSET $2",
         )
         .bind(limit)
@@ -107,6 +111,22 @@ async fn create_model(
         ("output_1m_usd", input.output_1m_usd),
         ("cache_write_1m_usd", input.cache_write_1m_usd),
         ("cache_read_1m_usd", input.cache_read_1m_usd),
+        (
+            "long_context_input_1m_usd",
+            input.long_context_input_1m_usd,
+        ),
+        (
+            "long_context_output_1m_usd",
+            input.long_context_output_1m_usd,
+        ),
+        (
+            "long_context_cache_write_1m_usd",
+            input.long_context_cache_write_1m_usd,
+        ),
+        (
+            "long_context_cache_read_1m_usd",
+            input.long_context_cache_read_1m_usd,
+        ),
     ] {
         if let Some(v) = val
             && v < 0.0
@@ -118,15 +138,31 @@ async fn create_model(
         }
     }
 
+    if let Some(v) = input.long_context_threshold_tokens
+        && v <= 0
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "long_context_threshold_tokens must be positive",
+        ));
+    }
+
     let model = sqlx::query_as::<_, Model>(
-        "INSERT INTO models (name, input_1m_usd, output_1m_usd, cache_write_1m_usd, cache_read_1m_usd) \
-         VALUES ($1, $2, $3, $4, $5) RETURNING *",
+        "INSERT INTO models (name, input_1m_usd, output_1m_usd, cache_write_1m_usd, cache_read_1m_usd, \
+         long_context_threshold_tokens, long_context_input_1m_usd, long_context_output_1m_usd, \
+         long_context_cache_write_1m_usd, long_context_cache_read_1m_usd) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *",
     )
     .bind(&name)
     .bind(input.input_1m_usd)
     .bind(input.output_1m_usd)
     .bind(input.cache_write_1m_usd)
     .bind(input.cache_read_1m_usd)
+    .bind(input.long_context_threshold_tokens)
+    .bind(input.long_context_input_1m_usd)
+    .bind(input.long_context_output_1m_usd)
+    .bind(input.long_context_cache_write_1m_usd)
+    .bind(input.long_context_cache_read_1m_usd)
     .fetch_one(&state.db)
     .await
     .map_err(|e| {
@@ -151,6 +187,22 @@ async fn update_model(
         ("output_1m_usd", &input.output_1m_usd),
         ("cache_write_1m_usd", &input.cache_write_1m_usd),
         ("cache_read_1m_usd", &input.cache_read_1m_usd),
+        (
+            "long_context_input_1m_usd",
+            &input.long_context_input_1m_usd,
+        ),
+        (
+            "long_context_output_1m_usd",
+            &input.long_context_output_1m_usd,
+        ),
+        (
+            "long_context_cache_write_1m_usd",
+            &input.long_context_cache_write_1m_usd,
+        ),
+        (
+            "long_context_cache_read_1m_usd",
+            &input.long_context_cache_read_1m_usd,
+        ),
     ] {
         if let Some(Some(v)) = val
             && *v < 0.0
@@ -160,6 +212,15 @@ async fn update_model(
                 &format!("{field} must be non-negative"),
             ));
         }
+    }
+
+    if let Some(Some(v)) = input.long_context_threshold_tokens
+        && v <= 0
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "long_context_threshold_tokens must be positive",
+        ));
     }
 
     let (update_input, input_val) = match input.input_1m_usd {
@@ -185,7 +246,12 @@ async fn update_model(
          input_1m_usd = CASE WHEN $3 THEN $4 ELSE input_1m_usd END, \
          output_1m_usd = CASE WHEN $5 THEN $6 ELSE output_1m_usd END, \
          cache_write_1m_usd = CASE WHEN $7 THEN $8 ELSE cache_write_1m_usd END, \
-         cache_read_1m_usd = CASE WHEN $9 THEN $10 ELSE cache_read_1m_usd END \
+         cache_read_1m_usd = CASE WHEN $9 THEN $10 ELSE cache_read_1m_usd END, \
+         long_context_threshold_tokens = CASE WHEN $11 THEN $12 ELSE long_context_threshold_tokens END, \
+         long_context_input_1m_usd = CASE WHEN $13 THEN $14 ELSE long_context_input_1m_usd END, \
+         long_context_output_1m_usd = CASE WHEN $15 THEN $16 ELSE long_context_output_1m_usd END, \
+         long_context_cache_write_1m_usd = CASE WHEN $17 THEN $18 ELSE long_context_cache_write_1m_usd END, \
+         long_context_cache_read_1m_usd = CASE WHEN $19 THEN $20 ELSE long_context_cache_read_1m_usd END \
          WHERE id = $2 RETURNING *",
     )
     .bind(&input.name)
@@ -198,6 +264,16 @@ async fn update_model(
     .bind(cw_val)
     .bind(update_cr)
     .bind(cr_val)
+    .bind(input.long_context_threshold_tokens.is_some())
+    .bind(input.long_context_threshold_tokens.flatten())
+    .bind(input.long_context_input_1m_usd.is_some())
+    .bind(input.long_context_input_1m_usd.flatten())
+    .bind(input.long_context_output_1m_usd.is_some())
+    .bind(input.long_context_output_1m_usd.flatten())
+    .bind(input.long_context_cache_write_1m_usd.is_some())
+    .bind(input.long_context_cache_write_1m_usd.flatten())
+    .bind(input.long_context_cache_read_1m_usd.is_some())
+    .bind(input.long_context_cache_read_1m_usd.flatten())
     .fetch_optional(&state.db)
     .await
     .map_err(|e| {

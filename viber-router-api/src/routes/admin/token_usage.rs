@@ -118,7 +118,7 @@ async fn get_token_usage(
     };
 
     let servers = if let (Some(start), Some(end)) = (params.start, params.end) {
-        let mut qb = String::from(
+        let mut qb = format!(
             "SELECT t.server_id, s.name as server_name, t.model, \
              COALESCE(SUM(t.input_tokens)::bigint, 0) as total_input_tokens, \
              COALESCE(SUM(t.output_tokens)::bigint, 0) as total_output_tokens, \
@@ -126,14 +126,15 @@ async fn get_token_usage(
              COALESCE(SUM(t.cache_read_tokens)::bigint, 0) as total_cache_read_tokens, \
              COUNT(*)::bigint as request_count, \
              CASE WHEN m.id IS NOT NULL AND (m.input_1m_usd IS NOT NULL OR m.output_1m_usd IS NOT NULL OR m.cache_write_1m_usd IS NOT NULL OR m.cache_read_1m_usd IS NOT NULL) THEN \
-               (COALESCE(SUM(t.input_tokens::float8 * COALESCE(m.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
-                COALESCE(SUM(t.output_tokens::float8 * COALESCE(m.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(m.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(m.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
+               (COALESCE(SUM(t.input_tokens::float8 * COALESCE(p.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
+                COALESCE(SUM(t.output_tokens::float8 * COALESCE(p.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
+                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(p.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
+                COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(p.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
              ELSE NULL END as cost_usd \
              FROM token_usage_logs t \
              JOIN servers s ON s.id = t.server_id \
              LEFT JOIN models m ON m.name = t.model \
+             {EFFECTIVE_PRICE_JOIN} \
              LEFT JOIN group_servers gs ON gs.group_id = t.group_id AND gs.server_id = t.server_id \
              WHERE t.group_id = $1 AND t.created_at >= $2 AND t.created_at < $3",
         );
@@ -187,14 +188,15 @@ async fn get_token_usage(
              COALESCE(SUM(t.cache_read_tokens)::bigint, 0) as total_cache_read_tokens, \
              COUNT(*)::bigint as request_count, \
              CASE WHEN m.id IS NOT NULL AND (m.input_1m_usd IS NOT NULL OR m.output_1m_usd IS NOT NULL OR m.cache_write_1m_usd IS NOT NULL OR m.cache_read_1m_usd IS NOT NULL) THEN \
-               (COALESCE(SUM(t.input_tokens::float8 * COALESCE(m.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
-                COALESCE(SUM(t.output_tokens::float8 * COALESCE(m.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(m.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(m.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
+               (COALESCE(SUM(t.input_tokens::float8 * COALESCE(p.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
+                COALESCE(SUM(t.output_tokens::float8 * COALESCE(p.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
+                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(p.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
+                COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(p.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
              ELSE NULL END as cost_usd \
              FROM token_usage_logs t \
              JOIN servers s ON s.id = t.server_id \
              LEFT JOIN models m ON m.name = t.model \
+             {EFFECTIVE_PRICE_JOIN} \
              LEFT JOIN group_servers gs ON gs.group_id = t.group_id AND gs.server_id = t.server_id \
              WHERE t.group_id = $1 AND t.created_at > now() - interval '{interval}'"
         );
@@ -239,6 +241,16 @@ async fn get_token_usage(
     Ok(Json(TokenUsageResponse { servers }))
 }
 
+/// Resolves each log row's prices as `p.*`, applying the model's long-context tier when the
+/// row's prompt exceeds the threshold. Must match `subscription::calculate_cost`.
+const EFFECTIVE_PRICE_JOIN: &str = "LEFT JOIN LATERAL (SELECT \
+     CASE WHEN c.is_long THEN COALESCE(m.long_context_input_1m_usd, m.input_1m_usd) ELSE m.input_1m_usd END AS input_1m_usd, \
+     CASE WHEN c.is_long THEN COALESCE(m.long_context_output_1m_usd, m.output_1m_usd) ELSE m.output_1m_usd END AS output_1m_usd, \
+     CASE WHEN c.is_long THEN COALESCE(m.long_context_cache_write_1m_usd, m.cache_write_1m_usd) ELSE m.cache_write_1m_usd END AS cache_write_1m_usd, \
+     CASE WHEN c.is_long THEN COALESCE(m.long_context_cache_read_1m_usd, m.cache_read_1m_usd) ELSE m.cache_read_1m_usd END AS cache_read_1m_usd \
+     FROM (SELECT t.input_tokens::bigint + COALESCE(t.cache_creation_tokens, 0) + COALESCE(t.cache_read_tokens, 0) \
+           > m.long_context_threshold_tokens AS is_long) c) p ON TRUE";
+
 async fn get_token_usage_by_key(
     State(state): State<AppState>,
     Query(params): Query<TokenUsageParams>,
@@ -257,7 +269,7 @@ async fn get_token_usage_by_key(
     }
 
     let (keys, peak_rows) = if let (Some(start), Some(end)) = (params.start, params.end) {
-        let main_sql = String::from(
+        let main_sql = format!(
             "SELECT t.group_key_id, gk.name as key_name, gk.api_key, gk.created_at, \
              COALESCE(SUM(t.input_tokens)::bigint, 0) as total_input_tokens, \
              COALESCE(SUM(t.output_tokens)::bigint, 0) as total_output_tokens, \
@@ -265,15 +277,16 @@ async fn get_token_usage_by_key(
              COALESCE(SUM(t.cache_read_tokens)::bigint, 0) as total_cache_read_tokens, \
              COUNT(*)::bigint as request_count, \
              CASE WHEN bool_or(m.id IS NOT NULL AND (m.input_1m_usd IS NOT NULL OR m.output_1m_usd IS NOT NULL OR m.cache_write_1m_usd IS NOT NULL OR m.cache_read_1m_usd IS NOT NULL)) THEN \
-               (COALESCE(SUM(t.input_tokens::float8 * COALESCE(m.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
-                COALESCE(SUM(t.output_tokens::float8 * COALESCE(m.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(m.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(m.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
+               (COALESCE(SUM(t.input_tokens::float8 * COALESCE(p.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
+                COALESCE(SUM(t.output_tokens::float8 * COALESCE(p.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
+                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(p.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
+                COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(p.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
              ELSE NULL END as cost_usd, \
              0::bigint as peak_tpm \
              FROM token_usage_logs t \
              LEFT JOIN group_keys gk ON gk.id = t.group_key_id \
              LEFT JOIN models m ON m.name = t.model \
+             {EFFECTIVE_PRICE_JOIN} \
              LEFT JOIN group_servers gs ON gs.group_id = t.group_id AND gs.server_id = t.server_id \
              WHERE t.group_id = $1 AND t.created_at >= $2 AND t.created_at < $3 \
              GROUP BY t.group_key_id, gk.name, gk.api_key, gk.created_at \
@@ -311,15 +324,16 @@ async fn get_token_usage_by_key(
              COALESCE(SUM(t.cache_read_tokens)::bigint, 0) as total_cache_read_tokens, \
              COUNT(*)::bigint as request_count, \
              CASE WHEN bool_or(m.id IS NOT NULL AND (m.input_1m_usd IS NOT NULL OR m.output_1m_usd IS NOT NULL OR m.cache_write_1m_usd IS NOT NULL OR m.cache_read_1m_usd IS NOT NULL)) THEN \
-               (COALESCE(SUM(t.input_tokens::float8 * COALESCE(m.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
-                COALESCE(SUM(t.output_tokens::float8 * COALESCE(m.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(m.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
-                COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(m.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
+               (COALESCE(SUM(t.input_tokens::float8 * COALESCE(p.input_1m_usd, 0) * COALESCE(gs.rate_input, 1.0)), 0) + \
+                COALESCE(SUM(t.output_tokens::float8 * COALESCE(p.output_1m_usd, 0) * COALESCE(gs.rate_output, 1.0)), 0) + \
+                COALESCE(SUM(t.cache_creation_tokens::float8 * COALESCE(p.cache_write_1m_usd, 0) * COALESCE(gs.rate_cache_write, 1.0)), 0) + \
+                COALESCE(SUM(t.cache_read_tokens::float8 * COALESCE(p.cache_read_1m_usd, 0) * COALESCE(gs.rate_cache_read, 1.0)), 0)) / 1000000.0 \
              ELSE NULL END as cost_usd, \
              0::bigint as peak_tpm \
              FROM token_usage_logs t \
              LEFT JOIN group_keys gk ON gk.id = t.group_key_id \
              LEFT JOIN models m ON m.name = t.model \
+             {EFFECTIVE_PRICE_JOIN} \
              LEFT JOIN group_servers gs ON gs.group_id = t.group_id AND gs.server_id = t.server_id \
              WHERE t.group_id = $1 AND t.created_at > now() - interval '{interval}' \
              GROUP BY t.group_key_id, gk.name, gk.api_key, gk.created_at \

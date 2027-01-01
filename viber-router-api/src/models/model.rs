@@ -10,6 +10,11 @@ pub struct Model {
     pub output_1m_usd: Option<f64>,
     pub cache_write_1m_usd: Option<f64>,
     pub cache_read_1m_usd: Option<f64>,
+    pub long_context_threshold_tokens: Option<i32>,
+    pub long_context_input_1m_usd: Option<f64>,
+    pub long_context_output_1m_usd: Option<f64>,
+    pub long_context_cache_write_1m_usd: Option<f64>,
+    pub long_context_cache_read_1m_usd: Option<f64>,
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -20,6 +25,11 @@ pub struct CreateModel {
     pub output_1m_usd: Option<f64>,
     pub cache_write_1m_usd: Option<f64>,
     pub cache_read_1m_usd: Option<f64>,
+    pub long_context_threshold_tokens: Option<i32>,
+    pub long_context_input_1m_usd: Option<f64>,
+    pub long_context_output_1m_usd: Option<f64>,
+    pub long_context_cache_write_1m_usd: Option<f64>,
+    pub long_context_cache_read_1m_usd: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -33,4 +43,14 @@ pub struct UpdateModel {
     pub cache_write_1m_usd: Option<Option<f64>>,
     #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
     pub cache_read_1m_usd: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
+    pub long_context_threshold_tokens: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
+    pub long_context_input_1m_usd: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
+    pub long_context_output_1m_usd: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
+    pub long_context_cache_write_1m_usd: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "crate::serde_utils::double_option")]
+    pub long_context_cache_read_1m_usd: Option<Option<f64>>,
 }

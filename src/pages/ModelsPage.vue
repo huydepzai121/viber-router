@@ -39,6 +39,16 @@
           <q-input v-model.number="form.output_1m_usd" label="Output ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.output_1m_usd = null" />
           <q-input v-model.number="form.cache_write_1m_usd" label="Cache Write ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.cache_write_1m_usd = null" />
           <q-input v-model.number="form.cache_read_1m_usd" label="Cache Read ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.cache_read_1m_usd = null" />
+          <q-separator class="q-mt-md" />
+          <div class="text-subtitle2">Long prompt pricing (optional)</div>
+          <q-input v-model.number="form.long_context_threshold_tokens" label="Applies when prompt exceeds (tokens)" hint="Prompt = input + cache write + cache read tokens. Leave empty to disable." outlined dense type="number" :min="1" :step="1" :rules="[thresholdRule]" clearable @clear="form.long_context_threshold_tokens = null" />
+          <template v-if="hasThreshold">
+            <div class="text-caption text-grey">These prices apply to the whole request. Empty fields use the price above.</div>
+            <q-input v-model.number="form.long_context_input_1m_usd" label="Input ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.long_context_input_1m_usd = null" />
+            <q-input v-model.number="form.long_context_output_1m_usd" label="Output ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.long_context_output_1m_usd = null" />
+            <q-input v-model.number="form.long_context_cache_write_1m_usd" label="Cache Write ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.long_context_cache_write_1m_usd = null" />
+            <q-input v-model.number="form.long_context_cache_read_1m_usd" label="Cache Read ($/1MTok)" outlined dense type="number" :min="0" :rules="[nonNegativeRule]" clearable @clear="form.long_context_cache_read_1m_usd = null" />
+          </template>
         </q-card-section>
         <q-card-actions align="right">
           <q-btn flat label="Cancel" v-close-popup />
@@ -50,7 +60,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive } from 'vue';
+import { computed, ref, reactive } from 'vue';
 import { useQuasar } from 'quasar';
 import { useModelsStore } from 'stores/models';
 import type { Model } from 'stores/groups';
@@ -73,11 +83,45 @@ const form = reactive({
   output_1m_usd: null as number | null,
   cache_write_1m_usd: null as number | null,
   cache_read_1m_usd: null as number | null,
+  long_context_threshold_tokens: null as number | null,
+  long_context_input_1m_usd: null as number | null,
+  long_context_output_1m_usd: null as number | null,
+  long_context_cache_write_1m_usd: null as number | null,
+  long_context_cache_read_1m_usd: null as number | null,
 });
+
+const priceFields = [
+  'input_1m_usd',
+  'output_1m_usd',
+  'cache_write_1m_usd',
+  'cache_read_1m_usd',
+  'long_context_input_1m_usd',
+  'long_context_output_1m_usd',
+  'long_context_cache_write_1m_usd',
+  'long_context_cache_read_1m_usd',
+] as const;
+
+// A manually emptied number input yields '' instead of null
+const numberOrNull = (v: unknown) => (typeof v === 'number' ? v : null);
+
+const hasThreshold = computed(() => numberOrNull(form.long_context_threshold_tokens) !== null);
 
 const nonNegativeRule = (v: number | null) => v === null || v === undefined || v >= 0 || 'Must be non-negative';
 
+const isValidThreshold = (v: unknown) => {
+  const n = numberOrNull(v);
+  return n === null || (Number.isInteger(n) && n > 0);
+};
+const thresholdRule = (v: unknown) => isValidThreshold(v) || 'Must be a positive whole number';
+
 const fmtPrice = (v: number | null) => (v != null ? `$${v.toFixed(4)}` : '\u2014');
+
+const fmtLongContext = (row: Model) => {
+  if (row.long_context_threshold_tokens == null) return '\u2014';
+  const input = fmtPrice(row.long_context_input_1m_usd ?? row.input_1m_usd);
+  const output = fmtPrice(row.long_context_output_1m_usd ?? row.output_1m_usd);
+  return `> ${row.long_context_threshold_tokens.toLocaleString('en-US')} tokens: ${input} / ${output}`;
+};
 
 const columns = [
   { name: 'name', label: 'Name', field: 'name', align: 'left' as const, sortable: true },
@@ -85,6 +129,7 @@ const columns = [
   { name: 'output_1m_usd', label: 'Output ($/1MTok)', field: 'output_1m_usd', align: 'right' as const, format: fmtPrice },
   { name: 'cache_write_1m_usd', label: 'Cache Write ($/1MTok)', field: 'cache_write_1m_usd', align: 'right' as const, format: fmtPrice },
   { name: 'cache_read_1m_usd', label: 'Cache Read ($/1MTok)', field: 'cache_read_1m_usd', align: 'right' as const, format: fmtPrice },
+  { name: 'long_context', label: 'Long Prompt Price (In / Out)', field: fmtLongContext, align: 'right' as const },
   { name: 'actions', label: 'Actions', field: 'id', align: 'right' as const },
 ];
 
@@ -131,6 +176,11 @@ function openEdit(row: Model) {
   form.output_1m_usd = row.output_1m_usd;
   form.cache_write_1m_usd = row.cache_write_1m_usd;
   form.cache_read_1m_usd = row.cache_read_1m_usd;
+  form.long_context_threshold_tokens = row.long_context_threshold_tokens;
+  form.long_context_input_1m_usd = row.long_context_input_1m_usd;
+  form.long_context_output_1m_usd = row.long_context_output_1m_usd;
+  form.long_context_cache_write_1m_usd = row.long_context_cache_write_1m_usd;
+  form.long_context_cache_read_1m_usd = row.long_context_cache_read_1m_usd;
   showDialog.value = true;
 }
 
@@ -140,6 +190,11 @@ function resetForm() {
   form.output_1m_usd = null;
   form.cache_write_1m_usd = null;
   form.cache_read_1m_usd = null;
+  form.long_context_threshold_tokens = null;
+  form.long_context_input_1m_usd = null;
+  form.long_context_output_1m_usd = null;
+  form.long_context_cache_write_1m_usd = null;
+  form.long_context_cache_read_1m_usd = null;
 }
 
 async function onSave() {
@@ -147,30 +202,35 @@ async function onSave() {
     $q.notify({ type: 'negative', message: 'Name is required' });
     return;
   }
-  for (const field of ['input_1m_usd', 'output_1m_usd', 'cache_write_1m_usd', 'cache_read_1m_usd'] as const) {
+  for (const field of priceFields) {
     if (form[field] !== null && form[field] !== undefined && (form[field] as number) < 0) {
       $q.notify({ type: 'negative', message: `${field} must be non-negative` });
       return;
     }
   }
+  if (!isValidThreshold(form.long_context_threshold_tokens)) {
+    $q.notify({ type: 'negative', message: 'Prompt threshold must be a positive whole number' });
+    return;
+  }
+  const tier = hasThreshold.value;
+  const payload = {
+    name: form.name,
+    input_1m_usd: numberOrNull(form.input_1m_usd),
+    output_1m_usd: numberOrNull(form.output_1m_usd),
+    cache_write_1m_usd: numberOrNull(form.cache_write_1m_usd),
+    cache_read_1m_usd: numberOrNull(form.cache_read_1m_usd),
+    long_context_threshold_tokens: numberOrNull(form.long_context_threshold_tokens),
+    long_context_input_1m_usd: tier ? numberOrNull(form.long_context_input_1m_usd) : null,
+    long_context_output_1m_usd: tier ? numberOrNull(form.long_context_output_1m_usd) : null,
+    long_context_cache_write_1m_usd: tier ? numberOrNull(form.long_context_cache_write_1m_usd) : null,
+    long_context_cache_read_1m_usd: tier ? numberOrNull(form.long_context_cache_read_1m_usd) : null,
+  };
   saving.value = true;
   try {
     if (editingId.value) {
-      await modelsStore.updateModel(editingId.value, {
-        name: form.name,
-        input_1m_usd: form.input_1m_usd,
-        output_1m_usd: form.output_1m_usd,
-        cache_write_1m_usd: form.cache_write_1m_usd,
-        cache_read_1m_usd: form.cache_read_1m_usd,
-      });
+      await modelsStore.updateModel(editingId.value, payload);
     } else {
-      await modelsStore.createModel({
-        name: form.name,
-        input_1m_usd: form.input_1m_usd,
-        output_1m_usd: form.output_1m_usd,
-        cache_write_1m_usd: form.cache_write_1m_usd,
-        cache_read_1m_usd: form.cache_read_1m_usd,
-      });
+      await modelsStore.createModel(payload);
     }
     showDialog.value = false;
     load();
